@@ -8,7 +8,7 @@
 # Compiled output
 /dist
 /build
-/generated/prisma
+/src/generated/prisma
 
 # TypeScript build cache
 *.tsbuildinfo
