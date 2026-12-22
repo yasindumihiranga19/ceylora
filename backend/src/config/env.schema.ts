@@ -32,6 +32,20 @@ export const envSchema = z
     EMAIL_VERIFICATION_URL: z.string().refine(isVerificationPageUrl, {
       error: 'must be an http(s) URL without a #fragment',
     }),
+    // HS256 signing key for access tokens. Generate with:
+    // node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+    JWT_ACCESS_SECRET: z
+      .string({ error: 'is required' })
+      .min(32, { error: 'must be at least 32 characters' }),
+    // Short-lived by design: 15 minutes unless overridden (1 minute to 1 hour).
+    JWT_ACCESS_TTL_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(60)
+      .max(3600)
+      .default(900),
+    // Fixed from login; rotation never extends it (1 to 90 days).
+    REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
     // Comma-separated allowlist. Empty means no cross-origin access.
     CORS_ORIGINS: z
       .string()

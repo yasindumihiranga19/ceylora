@@ -2,7 +2,16 @@ import { envSchema } from './env.schema.js';
 
 const DATABASE_URL = 'postgresql://user:pass@localhost:5432/ceylora_test';
 const EMAIL_VERIFICATION_URL = 'http://localhost:5173/verify-email';
-const required = { DATABASE_URL, EMAIL_VERIFICATION_URL };
+const JWT_ACCESS_SECRET = 'test-secret-that-is-at-least-32-characters';
+const required = { DATABASE_URL, EMAIL_VERIFICATION_URL, JWT_ACCESS_SECRET };
+
+/** Fields that failed validation, so each test checks the field it targets. */
+const failingFields = (input: Record<string, unknown>): string[] => {
+  const result = envSchema.safeParse(input);
+  return result.success
+    ? []
+    : result.error.issues.map((issue) => String(issue.path[0]));
+};
 
 describe('envSchema', () => {
   it('applies safe defaults', () => {
@@ -11,6 +20,9 @@ describe('envSchema', () => {
       PORT: 3000,
       DATABASE_URL,
       EMAIL_VERIFICATION_URL,
+      JWT_ACCESS_SECRET,
+      JWT_ACCESS_TTL_SECONDS: 900,
+      REFRESH_TOKEN_TTL_DAYS: 7,
       CORS_ORIGINS: [],
     });
   });
@@ -28,43 +40,38 @@ describe('envSchema', () => {
   });
 
   it.each([
-    { PORT: 'abc' },
-    { PORT: '70000' },
-    { NODE_ENV: 'staging' },
-    { CORS_ORIGINS: '*' },
-    { CORS_ORIGINS: 'http://localhost:5173/' },
-    { CORS_ORIGINS: 'ftp://ceylora.example' },
-  ])('rejects %o', (input) => {
-    expect(envSchema.safeParse({ ...required, ...input }).success).toBe(false);
+    ['PORT', 'abc'],
+    ['PORT', '70000'],
+    ['NODE_ENV', 'staging'],
+    ['CORS_ORIGINS', '*'],
+    ['CORS_ORIGINS', 'http://localhost:5173/'],
+    ['CORS_ORIGINS', 'ftp://ceylora.example'],
+  ])('rejects %s=%j', (field, value) => {
+    expect(failingFields({ ...required, [field]: value })).toContain(field);
   });
 
   it.each([
-    { EMAIL_VERIFICATION_URL },
-    { EMAIL_VERIFICATION_URL, DATABASE_URL: '' },
-    { EMAIL_VERIFICATION_URL, DATABASE_URL: 'not a url' },
-    {
-      EMAIL_VERIFICATION_URL,
-      DATABASE_URL: 'mysql://user:pass@localhost:3306/ceylora',
-    },
-  ])('rejects a missing or non-PostgreSQL DATABASE_URL: %o', (input) => {
-    expect(envSchema.safeParse(input).success).toBe(false);
+    undefined,
+    '',
+    'not a url',
+    'mysql://user:pass@localhost:3306/ceylora',
+  ])('rejects a missing or non-PostgreSQL DATABASE_URL: %j', (value) => {
+    expect(failingFields({ ...required, DATABASE_URL: value })).toContain(
+      'DATABASE_URL',
+    );
   });
 
   describe('EMAIL_VERIFICATION_URL', () => {
-    it('is required', () => {
-      expect(envSchema.safeParse({ DATABASE_URL }).success).toBe(false);
-    });
-
     it.each([
+      undefined,
       '',
       'not a url',
       'ftp://ceylora.example/verify-email',
       'http://localhost:5173/verify-email#token=abc',
     ])('rejects %j', (value) => {
       expect(
-        envSchema.safeParse({ DATABASE_URL, EMAIL_VERIFICATION_URL: value })
-          .success,
-      ).toBe(false);
+        failingFields({ ...required, EMAIL_VERIFICATION_URL: value }),
+      ).toContain('EMAIL_VERIFICATION_URL');
     });
 
     it('requires https in production', () => {
@@ -81,12 +88,50 @@ describe('envSchema', () => {
 
     it('accepts https in production', () => {
       const result = envSchema.safeParse({
-        DATABASE_URL,
+        ...required,
         NODE_ENV: 'production',
         EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
       });
 
       expect(result.success).toBe(true);
+    });
+  });
+
+  describe('JWT settings', () => {
+    it.each([undefined, '', 'x'.repeat(31)])(
+      'rejects a missing or short JWT_ACCESS_SECRET: %j',
+      (value) => {
+        expect(
+          failingFields({ ...required, JWT_ACCESS_SECRET: value }),
+        ).toContain('JWT_ACCESS_SECRET');
+      },
+    );
+
+    it('accepts a 32-character secret', () => {
+      expect(
+        failingFields({ ...required, JWT_ACCESS_SECRET: 'x'.repeat(32) }),
+      ).toEqual([]);
+    });
+
+    it('coerces TTLs from strings', () => {
+      const env = envSchema.parse({
+        ...required,
+        JWT_ACCESS_TTL_SECONDS: '600',
+        REFRESH_TOKEN_TTL_DAYS: '14',
+      });
+
+      expect(env.JWT_ACCESS_TTL_SECONDS).toBe(600);
+      expect(env.REFRESH_TOKEN_TTL_DAYS).toBe(14);
+    });
+
+    it.each([
+      ['JWT_ACCESS_TTL_SECONDS', '59'],
+      ['JWT_ACCESS_TTL_SECONDS', '3601'],
+      ['JWT_ACCESS_TTL_SECONDS', 'abc'],
+      ['REFRESH_TOKEN_TTL_DAYS', '0'],
+      ['REFRESH_TOKEN_TTL_DAYS', '91'],
+    ])('rejects %s=%j', (field, value) => {
+      expect(failingFields({ ...required, [field]: value })).toContain(field);
     });
   });
 });

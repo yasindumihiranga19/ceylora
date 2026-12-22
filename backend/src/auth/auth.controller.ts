@@ -1,5 +1,24 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
-import { AuthService } from './auth.service.js';
+import {
+  Body,
+  Controller,
+  Header,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import type { Request, Response } from 'express';
+import {
+  type AccessTokenResponse,
+  AuthService,
+  INVALID_SESSION,
+  type LoginResponse,
+} from './auth.service.js';
+import { loginSchema, type LoginDto } from './dto/login.dto.js';
 import { registerSchema, type RegisterDto } from './dto/register.dto.js';
 import {
   resendVerificationSchema,
@@ -10,6 +29,16 @@ import {
   type VerifyEmailDto,
 } from './dto/verify-email.dto.js';
 import { EmailVerificationService } from './email-verification.service.js';
+import {
+  clearRefreshCookie,
+  readRefreshCookie,
+  setRefreshCookie,
+} from './refresh-cookie.js';
+import {
+  LOGIN_THROTTLE,
+  REFRESH_THROTTLE,
+  RESEND_VERIFICATION_THROTTLE,
+} from './throttling.js';
 
 export interface MessageResponse {
   message: string;
@@ -43,10 +72,67 @@ export class AuthController {
 
   @Post('resend-verification')
   @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(ThrottlerGuard)
+  @Throttle(RESEND_VERIFICATION_THROTTLE)
   async resendVerification(
     @Body({ schema: resendVerificationSchema }) dto: ResendVerificationDto,
   ): Promise<MessageResponse> {
     await this.emailVerification.resend(dto.email);
     return { message: RESEND_VERIFICATION_MESSAGE };
+  }
+
+  /** Returns an access token; the refresh token is set as an HttpOnly cookie. */
+  @Post('login')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(ThrottlerGuard)
+  @Throttle(LOGIN_THROTTLE)
+  async login(
+    @Body({ schema: loginSchema }) dto: LoginDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<LoginResponse> {
+    const { body, refresh } = await this.authService.login(dto, {
+      userAgent: req.get('user-agent'),
+      ipAddress: req.ip,
+    });
+    setRefreshCookie(res, refresh.token, refresh.expiresAt);
+    return body;
+  }
+
+  /** Rotates the refresh cookie and returns a new access token. */
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(ThrottlerGuard)
+  @Throttle(REFRESH_THROTTLE)
+  async refresh(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AccessTokenResponse> {
+    const rawToken = readRefreshCookie(req);
+    if (!rawToken) throw new UnauthorizedException(INVALID_SESSION);
+
+    try {
+      const { body, refresh } = await this.authService.refresh(rawToken);
+      setRefreshCookie(res, refresh.token, refresh.expiresAt);
+      return body;
+    } catch (error) {
+      // A dead token is useless to the client: remove it.
+      if (error instanceof UnauthorizedException) clearRefreshCookie(res);
+      throw error;
+    }
+  }
+
+  /** Revokes the current session and clears the cookie. Safe to repeat. */
+  @Post('logout')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async logout(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    const rawToken = readRefreshCookie(req);
+    if (rawToken) await this.authService.logout(rawToken);
+    clearRefreshCookie(res);
   }
 }

@@ -2,15 +2,27 @@ import {
   BadRequestException,
   ConflictException,
   HttpStatus,
+  UnauthorizedException,
 } from '@nestjs/common';
-import { HTTP_CODE_METADATA } from '@nestjs/common/constants.js';
+import {
+  GUARDS_METADATA,
+  HEADERS_METADATA,
+  HTTP_CODE_METADATA,
+} from '@nestjs/common/constants.js';
 import { Test, TestingModule } from '@nestjs/testing';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import type { Request, Response } from 'express';
 import {
   AuthController,
   EMAIL_VERIFIED_MESSAGE,
   RESEND_VERIFICATION_MESSAGE,
 } from './auth.controller.js';
-import { AuthService, type RegisteredUser } from './auth.service.js';
+import {
+  AuthService,
+  INVALID_SESSION,
+  type RegisteredUser,
+} from './auth.service.js';
+import { REFRESH_COOKIE_NAME } from './refresh-cookie.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import {
   EmailVerificationService,
@@ -38,18 +50,50 @@ const registeredUser: RegisteredUser = {
 
 const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
 
-/** The @HttpCode() set on a handler, read without detaching the method. */
-const statusCodeOf = (method: keyof AuthController): unknown =>
+/** Route metadata on a handler, read without detaching the method. */
+const metadataOf = (key: string, method: keyof AuthController): unknown =>
   Reflect.getMetadata(
-    HTTP_CODE_METADATA,
+    key,
     Object.getOwnPropertyDescriptor(AuthController.prototype, method)
       ?.value as object,
   );
+const statusCodeOf = (method: keyof AuthController): unknown =>
+  metadataOf(HTTP_CODE_METADATA, method);
+
+const SESSION_TOKEN = `7d6c5b4a-3f2e-4d1c-9b8a-7f6e5d4c3b2a.${TOKEN}`;
+const REFRESH = {
+  token: SESSION_TOKEN,
+  sessionId: '7d6c5b4a-3f2e-4d1c-9b8a-7f6e5d4c3b2a',
+  expiresAt: new Date('2026-12-29T10:00:00Z'),
+};
+const ACCESS_BODY = {
+  accessToken: 'header.payload.signature',
+  tokenType: 'Bearer' as const,
+  expiresIn: 900,
+};
+
+const mockRequest = (cookies: Record<string, string> = {}) =>
+  ({
+    cookies,
+    ip: '203.0.113.7',
+    get: (name: string) =>
+      name.toLowerCase() === 'user-agent' ? 'Mozilla/5.0' : undefined,
+  }) as unknown as Request;
+
+const mockResponse = () => {
+  const res = { cookie: vi.fn(), clearCookie: vi.fn() };
+  return { res, typed: res as unknown as Response };
+};
 
 describe('AuthController', () => {
   let controller: AuthController;
   // Mocked so the test never reaches Prisma, the mailer or the database.
-  const authService = { register: vi.fn() };
+  const authService = {
+    register: vi.fn(),
+    login: vi.fn(),
+    refresh: vi.fn(),
+    logout: vi.fn(),
+  };
   const emailVerification = { verify: vi.fn(), resend: vi.fn() };
 
   beforeEach(async () => {
@@ -61,7 +105,11 @@ describe('AuthController', () => {
         { provide: AuthService, useValue: authService },
         { provide: EmailVerificationService, useValue: emailVerification },
       ],
-    }).compile();
+    })
+      // Rate limiting is covered by the e2e tests.
+      .overrideGuard(ThrottlerGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<AuthController>(AuthController);
   });
@@ -141,6 +189,188 @@ describe('AuthController', () => {
       });
 
       expect(unknown).toEqual(known);
+    });
+  });
+
+  describe('rate limiting and caching', () => {
+    it.each(['login', 'refresh', 'resendVerification'] as const)(
+      'applies ThrottlerGuard to %s',
+      (method) => {
+        expect(metadataOf(GUARDS_METADATA, method)).toContain(ThrottlerGuard);
+      },
+    );
+
+    it.each(['register', 'verifyEmail', 'logout'] as const)(
+      'does not throttle %s',
+      (method) => {
+        expect(metadataOf(GUARDS_METADATA, method)).toBeUndefined();
+      },
+    );
+
+    it.each(['login', 'refresh'] as const)(
+      'marks %s responses Cache-Control: no-store',
+      (method) => {
+        expect(metadataOf(HEADERS_METADATA, method)).toContainEqual({
+          name: 'Cache-Control',
+          value: 'no-store',
+        });
+      },
+    );
+  });
+
+  describe('login', () => {
+    const loginDto = { email: 'nimal@ceylora.example', password: 'x' };
+    const loginBody = {
+      ...ACCESS_BODY,
+      user: {
+        id: registeredUser.id,
+        firstName: 'Nimal',
+        lastName: 'Perera',
+        email: 'nimal@ceylora.example',
+        role: 'CUSTOMER' as const,
+      },
+    };
+
+    it('passes the DTO with the user agent and IP, answering 200', async () => {
+      authService.login.mockResolvedValue({
+        body: loginBody,
+        refresh: REFRESH,
+      });
+      const { typed } = mockResponse();
+
+      await controller.login(loginDto, mockRequest(), typed);
+
+      expect(authService.login).toHaveBeenCalledWith(loginDto, {
+        userAgent: 'Mozilla/5.0',
+        ipAddress: '203.0.113.7',
+      });
+      expect(statusCodeOf('login')).toBe(HttpStatus.OK);
+    });
+
+    it('sets the refresh cookie and returns only the body', async () => {
+      authService.login.mockResolvedValue({
+        body: loginBody,
+        refresh: REFRESH,
+      });
+      const { res, typed } = mockResponse();
+
+      const body = await controller.login(loginDto, mockRequest(), typed);
+
+      expect(body).toEqual(loginBody);
+      expect(JSON.stringify(body)).not.toContain(SESSION_TOKEN);
+      expect(res.cookie).toHaveBeenCalledWith(
+        REFRESH_COOKIE_NAME,
+        SESSION_TOKEN,
+        expect.objectContaining({
+          httpOnly: true,
+          secure: true,
+          sameSite: 'strict',
+          expires: REFRESH.expiresAt,
+        }),
+      );
+    });
+
+    it('sets no cookie when login fails', async () => {
+      const failure = new UnauthorizedException('Invalid email or password');
+      authService.login.mockRejectedValue(failure);
+      const { res, typed } = mockResponse();
+
+      await expect(
+        controller.login(loginDto, mockRequest(), typed),
+      ).rejects.toBe(failure);
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('refresh', () => {
+    it('rotates using the cookie, sets the new cookie and returns the access token', async () => {
+      const rotated = {
+        ...REFRESH,
+        token: `${REFRESH.sessionId}.${'n'.repeat(43)}`,
+      };
+      authService.refresh.mockResolvedValue({
+        body: ACCESS_BODY,
+        refresh: rotated,
+      });
+      const { res, typed } = mockResponse();
+
+      const body = await controller.refresh(
+        mockRequest({ [REFRESH_COOKIE_NAME]: SESSION_TOKEN }),
+        typed,
+      );
+
+      expect(authService.refresh).toHaveBeenCalledWith(SESSION_TOKEN);
+      expect(body).toEqual(ACCESS_BODY);
+      expect(res.cookie).toHaveBeenCalledWith(
+        REFRESH_COOKIE_NAME,
+        rotated.token,
+        expect.objectContaining({ expires: REFRESH.expiresAt }),
+      );
+      expect(statusCodeOf('refresh')).toBe(HttpStatus.OK);
+    });
+
+    it('answers 401 without a cookie, never calling the service', async () => {
+      const { typed } = mockResponse();
+
+      await expect(controller.refresh(mockRequest(), typed)).rejects.toThrow(
+        new UnauthorizedException(INVALID_SESSION),
+      );
+      expect(authService.refresh).not.toHaveBeenCalled();
+    });
+
+    it('clears the cookie when the token is rejected', async () => {
+      const rejected = new UnauthorizedException(INVALID_SESSION);
+      authService.refresh.mockRejectedValue(rejected);
+      const { res, typed } = mockResponse();
+
+      await expect(
+        controller.refresh(
+          mockRequest({ [REFRESH_COOKIE_NAME]: SESSION_TOKEN }),
+          typed,
+        ),
+      ).rejects.toBe(rejected);
+      expect(res.clearCookie).toHaveBeenCalledWith(
+        REFRESH_COOKIE_NAME,
+        expect.objectContaining({ path: '/api/auth' }),
+      );
+    });
+
+    it('keeps the cookie on an unexpected server error', async () => {
+      authService.refresh.mockRejectedValue(new Error('db down'));
+      const { res, typed } = mockResponse();
+
+      await expect(
+        controller.refresh(
+          mockRequest({ [REFRESH_COOKIE_NAME]: SESSION_TOKEN }),
+          typed,
+        ),
+      ).rejects.toThrow('db down');
+      expect(res.clearCookie).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('logout', () => {
+    it('revokes the session and clears the cookie, answering 204', async () => {
+      authService.logout.mockResolvedValue(undefined);
+      const { res, typed } = mockResponse();
+
+      await controller.logout(
+        mockRequest({ [REFRESH_COOKIE_NAME]: SESSION_TOKEN }),
+        typed,
+      );
+
+      expect(authService.logout).toHaveBeenCalledWith(SESSION_TOKEN);
+      expect(res.clearCookie).toHaveBeenCalledTimes(1);
+      expect(statusCodeOf('logout')).toBe(HttpStatus.NO_CONTENT);
+    });
+
+    it('still clears the cookie when there is no session to revoke', async () => {
+      const { res, typed } = mockResponse();
+
+      await controller.logout(mockRequest(), typed);
+
+      expect(authService.logout).not.toHaveBeenCalled();
+      expect(res.clearCookie).toHaveBeenCalledTimes(1);
     });
   });
 });

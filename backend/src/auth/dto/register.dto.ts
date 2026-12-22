@@ -1,8 +1,10 @@
 import { z } from 'zod';
-import { emailField, optionalText, requiredString } from './fields.js';
-
-// Upper bound guards against hashing very long inputs (a cheap DoS vector).
-const PASSWORD_MAX = 128;
+import {
+  emailField,
+  optionalText,
+  PASSWORD_MAX,
+  requiredString,
+} from './fields.js';
 
 // Strict: unknown fields (e.g. "role", "isEmailVerified") are rejected, not
 // silently dropped, so clients cannot attempt mass assignment.

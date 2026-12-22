@@ -1,14 +1,57 @@
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   Logger,
+  UnauthorizedException,
 } from '@nestjs/common';
-import { argon2id, hash } from 'argon2';
+import { argon2id, hash, needsRehash, verify } from 'argon2';
 import { AuthProvider, Prisma, RoleName } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  checkCustomerEligibility,
+  eligibilitySelect,
+} from './customer-eligibility.js';
+import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import { EmailVerificationService } from './email-verification.service.js';
+import {
+  type IssuedRefreshToken,
+  type SessionMetadata,
+  SessionService,
+} from './session.service.js';
+import { TokenService } from './token.service.js';
+
+/** One message for every credential failure, so accounts cannot be probed. */
+export const INVALID_CREDENTIALS = 'Invalid email or password';
+export const INVALID_SESSION = 'Invalid or expired session';
+export const EMAIL_NOT_VERIFIED = 'EMAIL_NOT_VERIFIED';
+
+export interface AccessTokenResponse {
+  accessToken: string;
+  tokenType: 'Bearer';
+  /** Access token lifetime in seconds. */
+  expiresIn: number;
+}
+
+export interface AuthenticatedUser {
+  id: string;
+  firstName: string;
+  lastName: string | null;
+  email: string;
+  role: RoleName;
+}
+
+export interface LoginResponse extends AccessTokenResponse {
+  user: AuthenticatedUser;
+}
+
+/** The response body, plus the refresh token the controller puts in a cookie. */
+export interface AuthResult<TBody> {
+  body: TBody;
+  refresh: IssuedRefreshToken;
+}
 
 /** What registration returns: no password hash, tokens or internal flags. */
 export interface RegisteredUser {
@@ -36,10 +79,154 @@ const safeUserFields = {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
 
+  /** Verified against when no real hash exists, so timing does not reveal accounts. */
+  private dummyHash?: Promise<string>;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly emailVerification: EmailVerificationService,
+    private readonly sessions: SessionService,
+    private readonly tokens: TokenService,
   ) {}
+
+  /**
+   * Authenticates a customer by email and password and starts a session.
+   * Credentials are checked first; account state is only disclosed to someone
+   * who has proved they know the password.
+   */
+  async login(
+    dto: LoginDto,
+    metadata: SessionMetadata,
+  ): Promise<AuthResult<LoginResponse>> {
+    // The DTO has already trimmed and lowercased the email.
+    const user = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+      select: {
+        ...eligibilitySelect,
+        firstName: true,
+        lastName: true,
+        email: true,
+        accounts: {
+          where: { provider: AuthProvider.EMAIL },
+          select: { id: true, passwordHash: true },
+        },
+      },
+    });
+    const account = user?.accounts[0];
+    const storedHash = account?.passwordHash ?? null;
+
+    // Always run one Argon2 verification, even for unknown emails.
+    const passwordMatches = await this.verifyPassword(
+      storedHash ?? (await this.getDummyHash()),
+      dto.password,
+    );
+    if (!user || !account || !storedHash || !passwordMatches) {
+      throw new UnauthorizedException(INVALID_CREDENTIALS);
+    }
+
+    switch (checkCustomerEligibility(user)) {
+      case 'inactive':
+      case 'not_customer':
+        throw new UnauthorizedException(INVALID_CREDENTIALS);
+      case 'unverified':
+        throw new ForbiddenException({
+          statusCode: 403,
+          error: 'Forbidden',
+          code: EMAIL_NOT_VERIFIED,
+          message: 'Email address has not been verified',
+        });
+      case 'eligible':
+        break;
+    }
+
+    await this.upgradeHashIfNeeded(account.id, storedHash, dto.password);
+
+    const refresh = await this.sessions.create(user.id, metadata);
+    const access = await this.tokens.signAccessToken({
+      sub: user.id,
+      sid: refresh.sessionId,
+      role: RoleName.CUSTOMER,
+    });
+
+    return {
+      body: {
+        ...access,
+        tokenType: 'Bearer',
+        user: {
+          id: user.id,
+          firstName: user.firstName,
+          lastName: user.lastName,
+          email: user.email,
+          role: RoleName.CUSTOMER,
+        },
+      },
+      refresh,
+    };
+  }
+
+  /** Rotates the refresh token and issues a new access token. */
+  async refresh(
+    rawRefreshToken: string,
+  ): Promise<AuthResult<AccessTokenResponse>> {
+    const result = await this.sessions.rotate(rawRefreshToken);
+    if (result.status !== 'rotated') {
+      // Invalid, expired, revoked, reused or ineligible: indistinguishable.
+      throw new UnauthorizedException(INVALID_SESSION);
+    }
+
+    const access = await this.tokens.signAccessToken({
+      sub: result.userId,
+      sid: result.refresh.sessionId,
+      role: result.role,
+    });
+    return {
+      body: { ...access, tokenType: 'Bearer' },
+      refresh: result.refresh,
+    };
+  }
+
+  /** Revokes the session behind a refresh token. Unknown tokens are ignored. */
+  async logout(rawRefreshToken: string): Promise<void> {
+    await this.sessions.revoke(rawRefreshToken);
+  }
+
+  private getDummyHash(): Promise<string> {
+    this.dummyHash ??= hash('ceylora-timing-equalizer', { type: argon2id });
+    return this.dummyHash;
+  }
+
+  private async verifyPassword(
+    storedHash: string,
+    password: string,
+  ): Promise<boolean> {
+    try {
+      return await verify(storedHash, password);
+    } catch {
+      // A malformed stored hash: fail closed, without logging any secret.
+      this.logger.error('A stored password hash could not be verified');
+      return false;
+    }
+  }
+
+  /** Re-hashes with current Argon2 settings if the stored hash is weaker. */
+  private async upgradeHashIfNeeded(
+    accountId: string,
+    storedHash: string,
+    password: string,
+  ): Promise<void> {
+    if (!needsRehash(storedHash)) return;
+    try {
+      await this.prisma.authAccount.update({
+        where: { id: accountId },
+        data: { passwordHash: await hash(password, { type: argon2id }) },
+      });
+    } catch {
+      // Best effort: the login itself already succeeded.
+      this.logger.error(
+        `Password hash upgrade failed for account ${accountId}`,
+      );
+    }
+  }
 
   /**
    * Registers a customer with email and password. The user, its EMAIL account,

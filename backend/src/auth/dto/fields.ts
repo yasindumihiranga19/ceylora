@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+// Upper bound guards against hashing very long inputs (a cheap DoS vector).
+export const PASSWORD_MAX = 128;
+
 /** Distinguishes a missing field from one of the wrong type. */
 export const requiredString = (label: string) =>
   z.string({

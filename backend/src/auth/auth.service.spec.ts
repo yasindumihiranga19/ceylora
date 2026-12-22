@@ -10,8 +10,15 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { AuthService } from './auth.service.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import { EmailVerificationService } from './email-verification.service.js';
+import { SessionService } from './session.service.js';
+import { TokenService } from './token.service.js';
 
-vi.mock('argon2', () => ({ argon2id: 2, hash: vi.fn() }));
+vi.mock('argon2', () => ({
+  argon2id: 2,
+  hash: vi.fn(),
+  verify: vi.fn(),
+  needsRehash: vi.fn(),
+}));
 
 const USER_ID = '3f1c2b8e-6a4d-4f6e-9b1a-2c7d8e9f0a1b';
 const ROLE_ID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
@@ -85,6 +92,9 @@ describe('AuthService.register', () => {
         AuthService,
         { provide: PrismaService, useValue: prisma },
         { provide: EmailVerificationService, useValue: emailVerification },
+        // Login collaborators: unused by registration.
+        { provide: SessionService, useValue: {} },
+        { provide: TokenService, useValue: {} },
       ],
     }).compile();
 
