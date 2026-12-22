@@ -8,6 +8,7 @@ import { argon2id, hash } from 'argon2';
 import { AuthProvider, Prisma, RoleName } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import { EmailVerificationService } from './email-verification.service.js';
 
 /** What registration returns: no password hash, tokens or internal flags. */
 export interface RegisteredUser {
@@ -35,16 +36,35 @@ const safeUserFields = {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly emailVerification: EmailVerificationService,
+  ) {}
 
   /**
-   * Registers a customer with email and password. The user, its EMAIL account
-   * and its CUSTOMER role are created in one transaction: all or nothing.
+   * Registers a customer with email and password. The user, its EMAIL account,
+   * its CUSTOMER role and its first verification token are created in one
+   * transaction: all or nothing. The verification email is sent afterwards.
    */
   async register(dto: RegisterDto): Promise<RegisteredUser> {
     // Hashed before the transaction so the slow hash never holds it open.
     const passwordHash = await hash(dto.password, { type: argon2id });
 
+    const { user, verificationToken } = await this.createCustomer(
+      dto,
+      passwordHash,
+    );
+
+    // Only after commit: an email is never sent for a rolled-back account.
+    await this.emailVerification.sendVerificationEmail(user, verificationToken);
+
+    return user;
+  }
+
+  private async createCustomer(
+    dto: RegisterDto,
+    passwordHash: string,
+  ): Promise<{ user: RegisteredUser; verificationToken: string }> {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const role = await tx.role.findUnique({
@@ -81,7 +101,15 @@ export class AuthService {
           data: { userId: user.id, roleId: role.id },
         });
 
-        return { ...user, role: RoleName.CUSTOMER };
+        const verificationToken = await this.emailVerification.issueToken(
+          tx,
+          user.id,
+        );
+
+        return {
+          user: { ...user, role: RoleName.CUSTOMER },
+          verificationToken,
+        };
       });
     } catch (error) {
       // Only users.email can realistically collide; every other unique value

@@ -1,21 +1,5 @@
 import { z } from 'zod';
-
-/** Distinguishes a missing field from one of the wrong type. */
-const requiredString = (label: string) =>
-  z.string({
-    error: (issue) =>
-      issue.input === undefined
-        ? `${label} is required`
-        : `${label} must be a string`,
-  });
-
-/** Optional text: trimmed, and an empty value counts as not provided. */
-const optionalText = (label: string, max: number) =>
-  requiredString(label)
-    .trim()
-    .max(max, { error: `${label} must be at most ${max} characters` })
-    .optional()
-    .transform((value) => value || undefined);
+import { emailField, optionalText, requiredString } from './fields.js';
 
 // Upper bound guards against hashing very long inputs (a cheap DoS vector).
 const PASSWORD_MAX = 128;
@@ -30,15 +14,7 @@ export const registerSchema = z.strictObject({
 
   lastName: optionalText('Last name', 100),
 
-  // Trimmed and lowercased before validation, matching the database CHECK.
-  email: requiredString('Email')
-    .trim()
-    .toLowerCase()
-    .pipe(
-      z
-        .email({ error: 'Email must be a valid email address' })
-        .max(255, { error: 'Email must be at most 255 characters' }),
-    ),
+  email: emailField(),
 
   // Never trimmed: spaces are part of the password.
   password: requiredString('Password')

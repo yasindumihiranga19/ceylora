@@ -25,6 +25,7 @@ describe('App (e2e)', () => {
   beforeAll(async () => {
     // Real environment variables win over .env, so the run is predictable.
     vi.stubEnv('CORS_ORIGINS', ALLOWED_ORIGIN);
+    vi.stubEnv('EMAIL_VERIFICATION_URL', 'http://localhost:5173/verify-email');
     // Imported after stubbing: the environment is read when the module loads.
     const { AppModule } = await import('./../src/app.module.js');
 

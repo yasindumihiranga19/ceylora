@@ -9,6 +9,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuthService } from './auth.service.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import { EmailVerificationService } from './email-verification.service.js';
 
 vi.mock('argon2', () => ({ argon2id: 2, hash: vi.fn() }));
 
@@ -16,6 +17,7 @@ const USER_ID = '3f1c2b8e-6a4d-4f6e-9b1a-2c7d8e9f0a1b';
 const ROLE_ID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const PASSWORD_HASH = '$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA';
 const CREATED_AT = new Date('2026-12-22T10:00:00Z');
+const VERIFICATION_TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
 
 const dto: RegisterDto = {
   firstName: 'Nimal',
@@ -50,22 +52,40 @@ describe('AuthService.register', () => {
     authAccount: { create: vi.fn() },
     userRole: { create: vi.fn() },
   };
+  // Records the order of the commit and the email send.
+  let events: string[];
   const prisma = {
-    $transaction: vi.fn((callback: (client: typeof tx) => unknown) =>
-      callback(tx),
-    ),
+    $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => {
+      const result = await callback(tx);
+      events.push('commit');
+      return result;
+    }),
+  };
+  const emailVerification = {
+    issueToken: vi.fn(),
+    sendVerificationEmail: vi.fn(),
   };
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    events = [];
     vi.mocked(hash).mockResolvedValue(PASSWORD_HASH);
     tx.role.findUnique.mockResolvedValue({ id: ROLE_ID });
     tx.user.create.mockResolvedValue(createdUser);
     tx.authAccount.create.mockResolvedValue({});
     tx.userRole.create.mockResolvedValue({});
+    emailVerification.issueToken.mockResolvedValue(VERIFICATION_TOKEN);
+    emailVerification.sendVerificationEmail.mockImplementation(() => {
+      events.push('send');
+      return Promise.resolve();
+    });
 
     const moduleRef = await Test.createTestingModule({
-      providers: [AuthService, { provide: PrismaService, useValue: prisma }],
+      providers: [
+        AuthService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: EmailVerificationService, useValue: emailVerification },
+      ],
     }).compile();
 
     service = moduleRef.get(AuthService);
@@ -142,6 +162,7 @@ describe('AuthService.register', () => {
       expect(result).toEqual({ ...createdUser, role: 'CUSTOMER' });
       expect(JSON.stringify(result)).not.toContain(PASSWORD_HASH);
       expect(JSON.stringify(result)).not.toContain(dto.password);
+      expect(JSON.stringify(result)).not.toContain(VERIFICATION_TOKEN);
     });
 
     it('passes absent optional fields through as undefined', async () => {
@@ -155,6 +176,60 @@ describe('AuthService.register', () => {
       const { data } = tx.user.create.mock.calls[0][0];
       expect(data.lastName).toBeUndefined();
       expect(data.phoneNumber).toBeUndefined();
+    });
+  });
+
+  describe('email verification', () => {
+    it('issues the first token inside the registration transaction', async () => {
+      await service.register(dto);
+
+      expect(emailVerification.issueToken).toHaveBeenCalledWith(tx, USER_ID);
+      expect(
+        emailVerification.issueToken.mock.invocationCallOrder[0],
+      ).toBeGreaterThan(tx.userRole.create.mock.invocationCallOrder[0]);
+    });
+
+    it('sends the verification email only after the transaction commits', async () => {
+      await service.register(dto);
+
+      expect(emailVerification.sendVerificationEmail).toHaveBeenCalledWith(
+        { ...createdUser, role: 'CUSTOMER' },
+        VERIFICATION_TOKEN,
+      );
+      expect(events).toEqual(['commit', 'send']);
+    });
+
+    it('rolls back registration if the token cannot be issued', async () => {
+      const failure = new Error('token insert failed');
+      emailVerification.issueToken.mockRejectedValue(failure);
+
+      await expect(service.register(dto)).rejects.toBe(failure);
+      expect(emailVerification.sendVerificationEmail).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'a duplicate email',
+        () => tx.user.create.mockRejectedValue(uniqueViolation()),
+      ],
+      [
+        'a missing CUSTOMER role',
+        () => tx.role.findUnique.mockResolvedValue(null),
+      ],
+      [
+        'a failed role assignment',
+        () => tx.userRole.create.mockRejectedValue(new Error('failed')),
+      ],
+    ])('sends no email after %s', async (_case, arrange) => {
+      const logError = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      arrange();
+
+      await expect(service.register(dto)).rejects.toThrow();
+      expect(emailVerification.sendVerificationEmail).not.toHaveBeenCalled();
+      expect(events).not.toContain('commit');
+      logError.mockRestore();
     });
   });
 
@@ -231,5 +306,6 @@ describe('AuthService.register', () => {
 
     await expect(service.register(dto)).rejects.toThrow('hashing failed');
     expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(emailVerification.sendVerificationEmail).not.toHaveBeenCalled();
   });
 });
