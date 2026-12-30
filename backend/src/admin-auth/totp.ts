@@ -5,7 +5,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 const STEP_SECONDS = 30;
 const DIGITS = 6;
 /** 160 bits, as RFC 4226 recommends for HMAC-SHA1. */
-const SECRET_BYTES = 20;
+export const TOTP_SECRET_BYTES = 20;
 /** Accept one step either side: about 30 seconds of clock drift. */
 const DRIFT_STEPS = 1;
 const ISSUER = 'CEYLORA';
@@ -31,7 +31,7 @@ export function encodeBase32(bytes: Buffer): string {
     : output;
 }
 
-export const generateTotpSecret = (): Buffer => randomBytes(SECRET_BYTES);
+export const generateTotpSecret = (): Buffer => randomBytes(TOTP_SECRET_BYTES);
 
 /** The number of the 30-second step a moment falls in. */
 export const totpStepAt = (moment: Date): number =>

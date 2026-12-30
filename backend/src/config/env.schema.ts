@@ -1,5 +1,11 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import {
+  allMfaKeys,
+  hasDuplicates,
+  isAes256Key,
+  parseMfaKey,
+} from './mfa-keys.js';
 
 /** An origin is scheme + host + optional port: no path, no trailing slash. */
 const isHttpOrigin = (value: string): boolean => {
@@ -45,11 +51,6 @@ const commaSeparated = (isValid: (item: string) => boolean, error: string) =>
     )
     .pipe(z.array(z.string().refine(isValid, { error })));
 
-/** 32 random bytes in base64 or base64url: an AES-256 key. */
-const isAes256Key = (value: string): boolean =>
-  /^[A-Za-z0-9+/_-]{43}=?$/.test(value) &&
-  Buffer.from(value, 'base64').length === 32;
-
 export const envSchema = z
   .object({
     // Required: development mode logs email links, so it must never be what a
@@ -82,9 +83,23 @@ export const envSchema = z
     // Encrypts admin TOTP secrets at rest. Losing or changing it makes every
     // enrolled authenticator unusable. Generate with:
     // node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+    // This is key version 1. Required while version 1 is active.
     MFA_ENCRYPTION_KEY: z
-      .string({ error: 'is required' })
-      .refine(isAes256Key, { error: 'must be 32 random bytes in base64' }),
+      .string()
+      .refine(isAes256Key, { error: 'must be 32 random bytes in base64' })
+      .optional(),
+    // Later versions, for rotation: 2:<key>,3:<key> (docs/mfa-key-rotation.md).
+    MFA_ENCRYPTION_KEYS: commaSeparated(
+      (value) => parseMfaKey(value) !== null,
+      'must list <version>:<32 random bytes in base64>, from version 2',
+    ),
+    // The version that encrypts. Every configured version decrypts.
+    MFA_ENCRYPTION_ACTIVE_VERSION: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(999)
+      .default(1),
     // Short-lived by design: 15 minutes unless overridden (1 minute to 1 hour).
     JWT_ACCESS_TTL_SECONDS: z.coerce
       .number()
@@ -107,6 +122,22 @@ export const envSchema = z
     ),
   })
   .superRefine((env, ctx) => {
+    const keys = allMfaKeys(env.MFA_ENCRYPTION_KEY, env.MFA_ENCRYPTION_KEYS);
+    const active = env.MFA_ENCRYPTION_ACTIVE_VERSION;
+    if (!keys.some(({ version }) => version === active)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [active === 1 ? 'MFA_ENCRYPTION_KEY' : 'MFA_ENCRYPTION_KEYS'],
+        message: `is required for the active key version ${active}`,
+      });
+    }
+    if (hasDuplicates(keys)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MFA_ENCRYPTION_KEYS'],
+        message: 'must not repeat a version or a key',
+      });
+    }
     // These links carry a secret, so production must use HTTPS.
     for (const field of [
       'EMAIL_VERIFICATION_URL',

@@ -56,6 +56,7 @@ model User {
 
   adminMfa             AdminMfa?
   mfaRecoveryCodes     MfaRecoveryCode[]
+  adminRecoveryKey     AdminRecoveryKey?
   adminLoginChallenges AdminLoginChallenge[]
   sentAdminInvitations AdminInvitation[]
 
@@ -185,6 +186,19 @@ model MfaRecoveryCode {
 
   @@index([userId])
   @@map("mfa_recovery_codes")
+}
+
+/// Authorizes one emergency recovery of a senior admin. The key itself is kept
+/// offline by its owner. The application's own database role has no access.
+model AdminRecoveryKey {
+  userId    String   @id @map("user_id") @db.Uuid
+  keyHash   String   @map("key_hash") @db.VarChar(255)
+  /// When this key was issued: it changes with every replacement.
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("admin_recovery_keys")
 }
 
 /// Proof that an admin's password was correct, waiting for the MFA step.

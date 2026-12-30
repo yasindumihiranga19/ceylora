@@ -14,6 +14,15 @@ export const generateRecoveryCodes = (): string[] =>
     groupByFour(encodeBase32(randomBytes(CODE_BYTES)), '-'),
   );
 
+/** 160 random bits: authorizes an emergency recovery, and is kept offline. */
+const RECOVERY_KEY_BYTES = 20;
+
+/** A normalized recovery key: longer than a code, so neither passes for the other. */
+export const RECOVERY_KEY_PATTERN = /^[A-Z2-7]{32}$/;
+
+export const generateRecoveryKey = (): string =>
+  groupByFour(encodeBase32(randomBytes(RECOVERY_KEY_BYTES)), '-');
+
 /** Undoes the formatting a person may add or drop when typing a code. */
 export const normalizeRecoveryCode = (input: string): string =>
   input.replace(/[\s-]/g, '').toUpperCase();

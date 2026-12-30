@@ -32,9 +32,9 @@ The application has no code or route that changes a record. Database triggers al
 refuse `UPDATE` and `TRUNCATE`, and `DELETE` except as described below.
 
 The triggers do not stop someone who owns the table, since an owner can drop them.
-In production, run migrations as an owner role and the application as a separate
-role with only `SELECT` and `INSERT` on `audit_logs`. The purge command then needs
-a role that also has `DELETE`.
+In production the application therefore uses a separate role with only `SELECT` and
+`INSERT` on `audit_logs`, and refuses to start with more. The purge command uses the
+owner's connection. See [Database roles](database-roles.md).
 
 ## Retention
 

@@ -191,6 +191,8 @@ export class MfaService {
     const { count } = await tx.adminMfa.updateMany({
       where: {
         userId,
+        // Not if the authenticator was replaced since the code was checked.
+        secretEncrypted: mfa.secretEncrypted,
         OR: [{ lastUsedStep: null }, { lastUsedStep: { lt: step } }],
       },
       data: { lastUsedStep: step, failedAttempts: 0, lockedUntil: null },

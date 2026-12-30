@@ -10,6 +10,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { AuditLogsModule } from './audit-logs/audit-logs.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AuthorizationModule } from './authorization/authorization.module.js';
+import { StartupChecks } from './startup/startup-checks.js';
 
 @Module({
   imports: [
@@ -27,6 +28,6 @@ import { AuthorizationModule } from './authorization/authorization.module.js';
     AuthorizationModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [AppService, StartupChecks],
 })
 export class AppModule {}

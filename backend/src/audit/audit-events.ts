@@ -23,6 +23,15 @@ export const DENIAL_REASONS = [
   'INVALID_POLICY',
 ] as const;
 
+export const RECOVERY_DENIAL_REASONS = [
+  'WRONG_PASSWORD',
+  'NO_RECOVERY_KEY',
+  'WRONG_RECOVERY_KEY',
+  'WRONG_CODES',
+] as const;
+
+const keyVersions = z.strictObject({ fromVersion: count, toVersion: count });
+
 /** Every event that can be recorded. Renaming one orphans its old records. */
 export const AUDIT_EVENTS = {
   ADMIN_INVITATION_CREATED: {
@@ -93,6 +102,42 @@ export const AUDIT_EVENTS = {
     result: 'SUCCESS',
     metadata: none,
   },
+  /** A new offline recovery key, proven with password and authenticator. */
+  SENIOR_ADMIN_RECOVERY_KEY_ISSUED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: none,
+  },
+  /** Emergency recovery, from the command line: no actor. */
+  SENIOR_ADMIN_RECOVERY_STARTED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: z.strictObject({ caseId: z.uuid() }),
+  },
+  SENIOR_ADMIN_RECOVERY_DENIED: {
+    target: 'USER',
+    result: 'DENIED',
+    metadata: z.strictObject({ reason: z.enum(RECOVERY_DENIAL_REASONS) }),
+  },
+  SENIOR_ADMIN_MFA_RECOVERED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: z.strictObject({
+      caseId: z.uuid(),
+      sessionsRevoked: count,
+    }),
+  },
+  /** Key rotation, from the command line: no actor. */
+  ADMIN_MFA_KEY_ROTATED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: keyVersions,
+  },
+  ADMIN_INVITATION_MFA_KEY_ROTATED: {
+    target: 'INVITATION',
+    result: 'SUCCESS',
+    metadata: keyVersions,
+  },
   /** A signed-in user was refused a route. `omitted` repeats were not recorded. */
   AUTHORIZATION_DENIED: {
     target: 'ROUTE',
@@ -112,6 +157,7 @@ export const AUDIT_EVENTS = {
 
 export type AuditAction = keyof typeof AUDIT_EVENTS;
 export type DenialReason = (typeof DENIAL_REASONS)[number];
+export type RecoveryDenialReason = (typeof RECOVERY_DENIAL_REASONS)[number];
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_EVENTS) as [
   AuditAction,

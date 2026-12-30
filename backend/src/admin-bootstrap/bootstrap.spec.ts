@@ -5,70 +5,25 @@ import {
   InMemoryPrisma,
   type Row,
 } from '../../test/support/in-memory-prisma.js';
+import {
+  type Answer,
+  CANCEL,
+  decodeBase32,
+  ScriptedTerminal,
+} from '../../test/support/scripted-terminal.js';
 import { MfaSecretCipher } from '../admin-auth/mfa-secret-cipher.js';
 import { MfaService } from '../admin-auth/mfa.service.js';
 import { totpCode, totpStepAt } from '../admin-auth/totp.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { confirmDatabase, databaseTarget } from '../cli/command.js';
-import {
-  CancelledError,
-  NodeTerminal,
-  type Terminal,
-} from '../cli/terminal.js';
+import { CancelledError, NodeTerminal } from '../cli/terminal.js';
 import { createFirstSeniorAdmin, MAX_CODE_ATTEMPTS } from './bootstrap.flow.js';
 import { BootstrapService } from './bootstrap.service.js';
 
 const PASSWORD = 'Cinnamon#2026';
 const EMAIL = 'asha@ceylora.example';
 const DATABASE = 'unit_db';
-const CANCEL = Symbol('Ctrl+C');
-
-const decodeBase32 = (text: string): Buffer => {
-  const bits = Array.from(text.replace(/\s/g, ''))
-    .map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c))
-    .map((n) => n.toString(2).padStart(5, '0'))
-    .join('');
-  return Buffer.from(
-    (bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)),
-  );
-};
-
-type Answer = string | typeof CANCEL | ((screen: string) => string);
-
-/** Answers each question by its first word or so; lists are used in order. */
-class ScriptedTerminal implements Terminal {
-  /** Everything ever shown, and what is on the screen now. */
-  output = '';
-  screen = '';
-  readonly hidden: string[] = [];
-
-  constructor(private readonly answers: Record<string, Answer | Answer[]>) {}
-
-  write(line: string): void {
-    this.output += `${line}\n`;
-    this.screen += `${line}\n`;
-  }
-  clear(): void {
-    this.screen = '';
-  }
-  async ask(question: string): Promise<string> {
-    await Promise.resolve();
-    this.write(question);
-    const key = Object.keys(this.answers).find((k) => question.includes(k));
-    if (!key) throw new Error(`Unexpected question: ${question}`);
-    const scripted = this.answers[key];
-    const answer = Array.isArray(scripted) ? scripted.shift() : scripted;
-    if (answer === undefined) throw new Error(`No answer left: ${question}`);
-    if (answer === CANCEL) throw new CancelledError();
-    return typeof answer === 'function' ? answer(this.screen) : answer;
-  }
-  askHidden(question: string): Promise<string> {
-    this.hidden.push(question);
-    return this.ask(question);
-  }
-}
-
 const codeFor = (screen: string, offset = 0) => {
   const [, key] = /Or type this key: ([A-Z2-7 ]+)/.exec(screen)!;
   return totpCode(decodeBase32(key), totpStepAt(new Date()) + offset);

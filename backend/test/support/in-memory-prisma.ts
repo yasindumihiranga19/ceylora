@@ -35,6 +35,7 @@ const MODELS: Record<string, Model> = {
       accounts: { model: 'authAccount', many: true, on: ['id', 'userId'] },
       sessions: { model: 'session', many: true, on: ['id', 'userId'] },
       adminMfa: { model: 'adminMfa', on: ['id', 'userId'] },
+      adminRecoveryKey: { model: 'adminRecoveryKey', on: ['id', 'userId'] },
     },
   },
   role: { key: ['id'], unique: [{ fields: ['name'] }], defaults: id },
@@ -56,6 +57,7 @@ const MODELS: Record<string, Model> = {
     unique: [{ fields: ['codeHash'] }],
     defaults: id,
   },
+  adminRecoveryKey: { key: ['userId'] },
   adminLoginChallenge: {
     key: ['id'],
     unique: [{ fields: ['tokenHash'] }],

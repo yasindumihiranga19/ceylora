@@ -30,6 +30,8 @@ describe('envSchema', () => {
       ADMIN_INVITATION_URL: 'http://localhost:5173/admin/accept-invitation',
       JWT_ACCESS_SECRET,
       MFA_ENCRYPTION_KEY,
+      MFA_ENCRYPTION_KEYS: [],
+      MFA_ENCRYPTION_ACTIVE_VERSION: 1,
       JWT_ACCESS_TTL_SECONDS: 900,
       REFRESH_TOKEN_TTL_DAYS: 7,
       CORS_ORIGINS: [],
@@ -116,6 +118,54 @@ describe('envSchema', () => {
     expect(failingFields({ ...required, MFA_ENCRYPTION_KEY: value })).toEqual([
       'MFA_ENCRYPTION_KEY',
     ]);
+  });
+
+  describe('MFA key versions', () => {
+    const key = (byte: number) => Buffer.alloc(32, byte).toString('base64');
+    const failing = (overrides: object) =>
+      failingFields({ ...required, ...overrides });
+
+    it('accepts a second key, and later only that one', () => {
+      const MFA_ENCRYPTION_KEYS = `2:${key(8)}, 3:${key(9)}`;
+      expect(failing({ MFA_ENCRYPTION_KEYS })).toEqual([]);
+      expect(
+        failing({
+          MFA_ENCRYPTION_KEY: undefined,
+          MFA_ENCRYPTION_KEYS,
+          MFA_ENCRYPTION_ACTIVE_VERSION: '3',
+        }),
+      ).toEqual([]);
+    });
+
+    it.each([
+      ['no version', key(8)],
+      ['version 1', `1:${key(8)}`],
+      ['version 0', `0:${key(8)}`],
+      ['a short key', '2:abc'],
+      ['a repeated version', `2:${key(8)},2:${key(9)}`],
+      ['a repeated key', `2:${key(7)}`],
+      [
+        'a repeated key in base64url',
+        `2:${Buffer.alloc(32, 255).toString('base64')},3:${Buffer.alloc(32, 255).toString('base64url')}`,
+      ],
+    ])('refuses %s, without showing the key', (_, MFA_ENCRYPTION_KEYS) => {
+      const input = { ...required, MFA_ENCRYPTION_KEYS };
+      expect(failingFields(input)).toEqual(['MFA_ENCRYPTION_KEYS']);
+      const shown = JSON.stringify(envSchema.safeParse(input).error?.issues);
+      expect(shown).not.toContain(key(8));
+    });
+
+    it('requires the key of the active version', () => {
+      expect(failing({ MFA_ENCRYPTION_ACTIVE_VERSION: '2' })).toEqual([
+        'MFA_ENCRYPTION_KEYS',
+      ]);
+      expect(
+        failing({
+          MFA_ENCRYPTION_KEY: undefined,
+          MFA_ENCRYPTION_KEYS: `2:${key(8)}`,
+        }),
+      ).toEqual(['MFA_ENCRYPTION_KEY']);
+    });
   });
 
   describe('EMAIL_VERIFICATION_URL', () => {

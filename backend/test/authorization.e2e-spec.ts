@@ -23,6 +23,7 @@ import {
   type RoleName,
 } from './../src/generated/prisma/client.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
+import { StartupChecks } from './../src/startup/startup-checks.js';
 
 // Every user these tests create uses this domain, so cleanup is precise.
 const DOMAIN = 'authz-e2e.ceylora.test';
@@ -409,6 +410,11 @@ describe('Authorization (e2e)', () => {
     let offline: INestApplication<App>;
 
     beforeAll(async () => {
+      // The database is lost after startup: without it, nothing starts.
+      vi.spyOn(
+        StartupChecks.prototype,
+        'onApplicationBootstrap',
+      ).mockResolvedValueOnce();
       // Nothing listens on port 1, so every query fails with a real error.
       offline = await createApp(
         [AccessController],

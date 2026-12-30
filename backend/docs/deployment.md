@@ -26,13 +26,13 @@ someone to confirm it on the real environment.
 
 ### MFA encryption key
 
-`MFA_ENCRYPTION_KEY` decrypts every admin's authenticator secret. If it is lost or
-changed, no admin can sign in with an authenticator.
+If `MFA_ENCRYPTION_KEY` is lost, no admin can sign in with an authenticator.
+[MFA encryption keys](mfa-key-rotation.md) describes backup, rotation and rollback.
 
 - [ ] Backed up in a second secure place, **not** next to the database backups:
       whoever has both can produce every admin's codes.
 - [ ] Restoring it has been tested together with a database backup.
-- [ ] Never replaced in place. There is no key rotation yet.
+- [ ] Changed only by rotation, never replaced in place.
 
 ## Reverse proxy
 
@@ -71,35 +71,14 @@ location /api/ {
 
 ### Roles
 
-Use one role that owns the tables and runs migrations, and another for the
-application. A table's owner can remove the audit log's triggers, so the application
-must not own it. **This script has not been run anywhere yet**: try it on a copy
-first. Run it as the owner, and again after any migration that adds a table.
+The application must not own its tables. [Database roles](database-roles.md) explains
+the setup, the minimum permissions and what each command needs.
 
-```sql
--- Once, by an administrator. Set the password separately, not in a script.
--- CREATE ROLE ceylora_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
-
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO ceylora_app;
-
-GRANT SELECT, INSERT, UPDATE ON
-  users, auth_accounts, sessions, email_verification_tokens,
-  admin_mfa, mfa_recovery_codes, admin_login_challenges,
-  admin_invitations, admin_invitation_enrollments
-TO ceylora_app;
-GRANT DELETE ON admin_invitation_enrollments TO ceylora_app;
-
--- Roles are assigned once and never changed.
-GRANT SELECT, INSERT ON user_roles, admin_sessions TO ceylora_app;
-GRANT SELECT ON roles TO ceylora_app;
-
--- Append-only, even without the triggers.
-GRANT SELECT, INSERT ON audit_logs TO ceylora_app;
-```
-
-`npm run admin:bootstrap` locks a row in `roles`, and `npm run audit:purge` deletes
-records. Run both with the owner's connection, not the application's.
+- [ ] The owner and runtime roles exist, with different passwords.
+- [ ] `database/02-grant-runtime.sql` ran after the last migration.
+- [ ] `database/03-verify-runtime.sql` passes as the runtime role.
+- [ ] `DATABASE_URL` on the servers is the runtime role's, and the owner's is not
+      stored there. Production refuses to start otherwise.
 
 ## Release
 
@@ -111,14 +90,17 @@ records. Run both with the owner's connection, not the application's.
 - [ ] Back up the database.
 - [ ] Review `npx prisma migrate status`, then run `npx prisma migrate deploy` from
       CI, with the owner's connection, **before** starting the new version: it needs
-      every migration, including `20261230210000_audit_logs`. Never use
+      every migration, including `20261230220000_admin_recovery_keys`. Never use
       `migrate dev`, `migrate reset` or `db push` on this database.
+- [ ] Run `database/02-grant-runtime.sql` as the owner after the migrations.
 - [ ] `20261230090000_admin_role_hierarchy` rewrites `roles` under an exclusive lock.
       Apply it in a quiet moment.
 - [ ] Run `node dist/admin-bootstrap/main.js` once, and store the recovery codes
       offline.
-- [ ] Invite further admins. Only one Senior Admin can be created: losing both the
-      phone and the recovery codes locks that account for good.
+- [ ] Run `node dist/admin-recovery/key-main.js`, store the offline recovery key and
+      prepare the owner file. Without that key,
+      [emergency recovery](senior-admin-recovery.md) is impossible.
+- [ ] Invite further admins. Only one Senior Admin can be created.
 
 ## After release
 
@@ -127,6 +109,23 @@ records. Run both with the owner's connection, not the application's.
 - [ ] A sixth login attempt within a minute gets 429, also with a forged
       `X-Forwarded-For`.
 - [ ] Alerts exist for `Refresh token reuse detected`, `MFA attempt limit reached`,
-      `Audit record lost` and any increase in 5xx answers.
+      `Audit record lost`, every audit record whose action starts with
+      `SENIOR_ADMIN_`, and any increase in 5xx answers.
 - [ ] `npm run audit:purge` follows [the retention policy](audit-logging.md#retention).
       Expired sessions, challenges and invitations are not cleaned up yet.
+
+## Rollback and disaster recovery
+
+- **Bad release**: start the previous version again. Migrations are not undone, so
+  check first that the old version works with the new tables. Before going back to a
+  version without MFA key versions, follow
+  [going back](mfa-key-rotation.md#going-back).
+- **Database lost**: create the roles, restore the backup as the owner, run
+  `02-grant-runtime.sql` and `03-verify-runtime.sql`, configure every MFA key in use
+  when the backup was made, then start the application. Permissions may be missing from
+  a backup. Sessions ended after the backup are live again: end them all before opening
+  the site.
+- **Backup and MFA key both stolen**: treat every authenticator as known to the
+  attacker.
+- **Senior Admin locked out**: [emergency recovery](senior-admin-recovery.md).
+- [ ] A full restore has been practised, and its duration written down.
