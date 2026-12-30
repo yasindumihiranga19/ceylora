@@ -34,6 +34,7 @@ const env = {
   REFRESH_TOKEN_TTL_DAYS: 7,
   MFA_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
   CORS_ORIGINS: [],
+  TRUST_PROXY: [],
 };
 
 // Password hashing is real; only the upgrade of the cheap test hash is off.

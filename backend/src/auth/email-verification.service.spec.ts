@@ -152,7 +152,7 @@ describe('EmailVerificationService', () => {
         .spyOn(Logger.prototype, 'error')
         .mockImplementation(() => undefined);
       mailer.sendEmailVerification.mockRejectedValue(
-        new Error('provider unavailable'),
+        new TypeError(`rejected: ${PAGE_URL}#token=${RAW_TOKEN}`),
       );
 
       await expect(
@@ -161,7 +161,7 @@ describe('EmailVerificationService', () => {
 
       const logged = String(logError.mock.calls[0][0]);
       expect(logged).toContain(USER_ID);
-      expect(logged).toContain('provider unavailable');
+      expect(logged).toContain('TypeError');
       expect(logged).not.toContain(RAW_TOKEN);
       expect(logged).not.toContain(PAGE_URL);
       logError.mockRestore();

@@ -12,10 +12,20 @@ export const requiredString = (label: string) =>
         : `${label} must be a string`,
   });
 
-/** Optional text: trimmed, and an empty value counts as not provided. */
-export const optionalText = (label: string, max: number) =>
+/**
+ * Names and similar text. PostgreSQL cannot store a NUL, and a line break
+ * could forge an email header. Joiners used by Sinhala and Tamil are allowed.
+ */
+const singleLine = (label: string) =>
   requiredString(label)
     .trim()
+    .regex(/^\P{Cc}*$/u, {
+      error: `${label} must not contain control characters`,
+    });
+
+/** Optional text: trimmed, and an empty value counts as not provided. */
+export const optionalText = (label: string, max: number) =>
+  singleLine(label)
     .max(max, { error: `${label} must be at most ${max} characters` })
     .optional()
     .transform((value) => value || undefined);
@@ -35,8 +45,7 @@ export const emailField = () =>
     );
 
 export const firstNameField = () =>
-  requiredString('First name')
-    .trim()
+  singleLine('First name')
     .min(1, { error: 'First name is required' })
     .max(100, { error: 'First name must be at most 100 characters' });
 

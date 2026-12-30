@@ -200,12 +200,13 @@ describe('AuthController', () => {
       },
     );
 
-    it.each(['register', 'verifyEmail', 'logout'] as const)(
-      'does not throttle %s',
-      (method) => {
-        expect(metadataOf(GUARDS_METADATA, method)).toBeUndefined();
-      },
-    );
+    it('does not throttle logout, which is cheap and must always work', () => {
+      expect(metadataOf(GUARDS_METADATA, 'logout')).toBeUndefined();
+    });
+
+    it.each(['register', 'verifyEmail'] as const)('throttles %s', (method) => {
+      expect(metadataOf(GUARDS_METADATA, method)).toContain(ThrottlerGuard);
+    });
 
     it.each(['login', 'refresh'] as const)(
       'marks %s responses Cache-Control: no-store',

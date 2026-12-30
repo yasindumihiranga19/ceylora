@@ -77,10 +77,11 @@ export class EmailVerificationService {
         verificationUrl: buildTokenUrl(this.verificationPageUrl, token),
       });
     } catch (error) {
-      // Neither the token nor the link is logged.
+      // Only the error's name: a provider's message can quote the email,
+      // which contains the link.
       this.logger.error(
         `Failed to send verification email to user ${recipient.id}: ${
-          error instanceof Error ? error.message : 'unknown error'
+          error instanceof Error ? error.name : 'unknown error'
         }`,
       );
     }

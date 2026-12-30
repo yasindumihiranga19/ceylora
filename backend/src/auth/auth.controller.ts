@@ -38,7 +38,9 @@ import {
 import {
   LOGIN_THROTTLE,
   REFRESH_THROTTLE,
+  REGISTER_THROTTLE,
   RESEND_VERIFICATION_THROTTLE,
+  VERIFY_EMAIL_THROTTLE,
 } from './throttling.js';
 
 export interface MessageResponse {
@@ -61,6 +63,8 @@ export class AuthController {
 
   @Public()
   @Post('register')
+  @UseGuards(ThrottlerGuard)
+  @Throttle(REGISTER_THROTTLE)
   register(@Body({ schema: registerSchema }) dto: RegisterDto) {
     return this.authService.register(dto);
   }
@@ -68,6 +72,8 @@ export class AuthController {
   @Public()
   @Post('verify-email')
   @HttpCode(HttpStatus.OK)
+  @UseGuards(ThrottlerGuard)
+  @Throttle(VERIFY_EMAIL_THROTTLE)
   async verifyEmail(
     @Body({ schema: verifyEmailSchema }) dto: VerifyEmailDto,
   ): Promise<MessageResponse> {

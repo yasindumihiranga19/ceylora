@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 /** An origin is scheme + host + optional port: no path, no trailing slash. */
@@ -18,6 +19,32 @@ const isTokenPageUrl = (value: string): boolean => {
   return ['http:', 'https:'].includes(url.protocol) && url.hash === '';
 };
 
+/** An IP address or CIDR range. Very wide ranges would trust strangers. */
+const isProxyAddress = (value: string): boolean => {
+  const [address, prefix, ...rest] = value.split('/');
+  const version = isIP(address);
+  if (!version || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  return (
+    /^\d{1,3}$/.test(prefix) &&
+    Number(prefix) >= 8 &&
+    Number(prefix) <= (version === 4 ? 32 : 128)
+  );
+};
+
+/** A comma-separated variable; empty means none. */
+const commaSeparated = (isValid: (item: string) => boolean, error: string) =>
+  z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(z.string().refine(isValid, { error })));
+
 /** 32 random bytes in base64 or base64url: an AES-256 key. */
 const isAes256Key = (value: string): boolean =>
   /^[A-Za-z0-9+/_-]{43}=?$/.test(value) &&
@@ -25,9 +52,11 @@ const isAes256Key = (value: string): boolean =>
 
 export const envSchema = z
   .object({
-    NODE_ENV: z
-      .enum(['development', 'test', 'production'])
-      .default('development'),
+    // Required: development mode logs email links, so it must never be what a
+    // server falls back to because a variable was forgotten.
+    NODE_ENV: z.enum(['development', 'test', 'production'], {
+      error: 'must be set to development, test or production',
+    }),
     PORT: z.coerce.number().int().min(1).max(65535).default(3000),
     // Required: the app cannot run without its database.
     DATABASE_URL: z.string().refine(isPostgresUrl, {
@@ -66,22 +95,16 @@ export const envSchema = z
     // Fixed from login; rotation never extends it (1 to 90 days).
     REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
     // Comma-separated allowlist. Empty means no cross-origin access.
-    CORS_ORIGINS: z
-      .string()
-      .default('')
-      .transform((value) =>
-        value
-          .split(',')
-          .map((origin) => origin.trim())
-          .filter(Boolean),
-      )
-      .pipe(
-        z.array(
-          z.string().refine(isHttpOrigin, {
-            error: 'must be an origin such as http://localhost:5173',
-          }),
-        ),
-      ),
+    CORS_ORIGINS: commaSeparated(
+      isHttpOrigin,
+      'must be an origin such as http://localhost:5173',
+    ),
+    // Reverse proxies whose X-Forwarded-For is believed. Empty means none, so
+    // clients cannot choose the IP that rate limits and audit records use.
+    TRUST_PROXY: commaSeparated(
+      isProxyAddress,
+      'must be an IP address or a CIDR range such as 10.0.0.0/8',
+    ),
   })
   .superRefine((env, ctx) => {
     // These links carry a secret, so production must use HTTPS.
@@ -100,6 +123,17 @@ export const envSchema = z
           message: 'must use https:// in production',
         });
       }
+    }
+    // These origins receive tokens, which plain HTTP would expose.
+    if (
+      env.NODE_ENV === 'production' &&
+      env.CORS_ORIGINS.some((origin) => !origin.startsWith('https:'))
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CORS_ORIGINS'],
+        message: 'must use https:// in production',
+      });
     }
   });
 

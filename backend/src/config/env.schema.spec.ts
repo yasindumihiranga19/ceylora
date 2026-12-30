@@ -5,6 +5,7 @@ const EMAIL_VERIFICATION_URL = 'http://localhost:5173/verify-email';
 const JWT_ACCESS_SECRET = 'test-secret-that-is-at-least-32-characters';
 const MFA_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
 const required = {
+  NODE_ENV: 'development',
   DATABASE_URL,
   EMAIL_VERIFICATION_URL,
   JWT_ACCESS_SECRET,
@@ -32,6 +33,7 @@ describe('envSchema', () => {
       JWT_ACCESS_TTL_SECONDS: 900,
       REFRESH_TOKEN_TTL_DAYS: 7,
       CORS_ORIGINS: [],
+      TRUST_PROXY: [],
     });
   });
 
@@ -51,11 +53,45 @@ describe('envSchema', () => {
     ['PORT', 'abc'],
     ['PORT', '70000'],
     ['NODE_ENV', 'staging'],
+    ['NODE_ENV', undefined],
+    ['NODE_ENV', ''],
+    ['TRUST_PROXY', 'true'],
+    ['TRUST_PROXY', '1'],
+    ['TRUST_PROXY', '0.0.0.0/0'],
+    ['TRUST_PROXY', '::/0'],
+    ['TRUST_PROXY', '10.0.0.0/33'],
+    ['TRUST_PROXY', '10.0.0.0/8/8'],
+    ['TRUST_PROXY', '10.0.0.1, proxy.internal'],
     ['CORS_ORIGINS', '*'],
     ['CORS_ORIGINS', 'http://localhost:5173/'],
     ['CORS_ORIGINS', 'ftp://ceylora.example'],
   ])('rejects %s=%j', (field, value) => {
     expect(failingFields({ ...required, [field]: value })).toContain(field);
+  });
+
+  it('parses the trusted proxies', () => {
+    const TRUST_PROXY = '10.0.0.0/8, 127.0.0.1,fd00::/8';
+    expect(envSchema.parse({ ...required, TRUST_PROXY }).TRUST_PROXY).toEqual([
+      '10.0.0.0/8',
+      '127.0.0.1',
+      'fd00::/8',
+    ]);
+  });
+
+  it('requires https origins in production', () => {
+    const production = {
+      ...required,
+      NODE_ENV: 'production',
+      EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
+      ADMIN_INVITATION_URL: 'https://ceylora.example/join',
+    };
+    const failing = (CORS_ORIGINS: string) =>
+      failingFields({ ...production, CORS_ORIGINS });
+
+    expect(failing('https://ceylora.example')).toEqual([]);
+    expect(failing('https://a.example,http://b.example')).toEqual([
+      'CORS_ORIGINS',
+    ]);
   });
 
   it.each([

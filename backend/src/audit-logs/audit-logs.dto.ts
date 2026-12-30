@@ -3,13 +3,19 @@ import { AUDIT_ACTIONS, AUDIT_TARGET_TYPES } from '../audit/audit-events.js';
 import { TARGET_ID_PATTERN } from '../audit/audit-sanitizer.js';
 import { AuditResult } from '../generated/prisma/client.js';
 
+/** Year 9999: later, and earlier than 1970, PostgreSQL may not accept. */
+const MAX_TIME = Date.UTC(9999, 11, 31);
+const isStorable = (time: Date): boolean =>
+  time.getTime() >= 0 && time.getTime() <= MAX_TIME;
+
 const time = (field: string) =>
   z.iso
     .datetime({
       offset: true,
       error: `${field} must be an ISO 8601 time with a time zone`,
     })
-    .transform((value) => new Date(value));
+    .transform((value) => new Date(value))
+    .refine(isStorable, { error: `${field} is out of range` });
 
 /** Where a page ended: "<ms>.<id>" of its last record, encoded. */
 export interface AuditCursor {
@@ -27,7 +33,8 @@ const cursor = z
   .max(100, { error: 'cursor is not valid' })
   .transform((value, ctx): AuditCursor => {
     const match = CURSOR.exec(Buffer.from(value, 'base64url').toString());
-    if (match) return { createdAt: new Date(Number(match[1])), id: match[2] };
+    const createdAt = new Date(Number(match?.[1]));
+    if (match && isStorable(createdAt)) return { createdAt, id: match[2] };
     ctx.addIssue({ code: 'custom', message: 'cursor is not valid' });
     return z.NEVER;
   });

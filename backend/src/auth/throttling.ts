@@ -1,18 +1,45 @@
 import type { ThrottlerModuleOptions } from '@nestjs/throttler';
+import { isIPv6 } from 'node:net';
 
 const MINUTE_MS = 60_000;
+
+/**
+ * Who a limit counts against. One IPv6 customer usually controls a whole /64,
+ * so counting single addresses would let them start afresh at will.
+ */
+export function clientKey(ip: string): string {
+  const mapped = /^::ffff:([\d.]+)$/i.exec(ip);
+  if (mapped) return mapped[1];
+  const address = ip.split('%')[0];
+  if (!isIPv6(address)) return ip;
+
+  // URL writes every IPv6 address in one canonical, compressed form.
+  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1);
+  const [head, tail] = canonical
+    .split('::')
+    .map((part) => (part ? part.split(':') : []));
+  const zeros = tail ? 8 - head.length - tail.length : 0;
+  const groups = [...head, ...Array<string>(zeros).fill('0'), ...(tail ?? [])];
+  return `${groups.slice(0, 4).join(':')}::/64`;
+}
 
 /**
  * Per-IP limits, applied only where ThrottlerGuard is used. Storage is in
  * memory, so limits are per process; a shared store is needed once the API
  * runs on several instances.
  */
-export const throttlerOptions: ThrottlerModuleOptions = [
-  { name: 'default', ttl: MINUTE_MS, limit: 10 },
-];
+export const throttlerOptions: ThrottlerModuleOptions = {
+  throttlers: [{ name: 'default', ttl: MINUTE_MS, limit: 10 }],
+  getTracker: (req) => clientKey(String(req.ip)),
+};
 
 /** Password guessing is the main threat: 5 attempts per minute. */
 export const LOGIN_THROTTLE = { default: { ttl: MINUTE_MS, limit: 5 } };
+/** Each request costs a password hash, and a success sends an email. */
+export const REGISTER_THROTTLE = { default: { ttl: MINUTE_MS, limit: 5 } };
+export const VERIFY_EMAIL_THROTTLE = {
+  default: { ttl: MINUTE_MS, limit: 10 },
+};
 /** Legitimate clients refresh about every 15 minutes. */
 export const REFRESH_THROTTLE = { default: { ttl: MINUTE_MS, limit: 20 } };
 /** On top of the 60-second per-user cooldown, limits probing many emails. */
