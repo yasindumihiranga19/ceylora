@@ -16,6 +16,7 @@ const DOMAIN = 'e2e.ceylora.test';
 const PASSWORD = 'Cinnamon#2026';
 const ALLOWED_ORIGIN = 'http://localhost:5173';
 const DAY_MS = 24 * 60 * 60 * 1000;
+const ADMIN_ROLES = ['SENIOR_SUPER_ADMIN', 'JUNIOR_SUPER_ADMIN'] as const;
 
 /** Captures verification emails instead of sending them. */
 const sentEmails: EmailVerificationMessage[] = [];
@@ -119,8 +120,8 @@ describe('Customer authentication (e2e)', () => {
     prisma = app.get(PrismaService);
     tokens = app.get(TokenService);
 
-    // A fresh test database has the tables but no roles.
-    for (const name of ['CUSTOMER', 'SUPER_ADMIN'] as const) {
+    // Migrations create the roles; this restores any that were removed.
+    for (const name of ['CUSTOMER', ...ADMIN_ROLES] as const) {
       await prisma.role.upsert({
         where: { name },
         create: { name },
@@ -262,10 +263,10 @@ describe('Customer authentication (e2e)', () => {
       );
     });
 
-    it('rejects a SUPER_ADMIN with the generic 401', async () => {
+    it.each(ADMIN_ROLES)('rejects a %s with the generic 401', async (name) => {
       const email = uniqueEmail('admin');
       const role = await prisma.role.findUniqueOrThrow({
-        where: { name: 'SUPER_ADMIN' },
+        where: { name },
       });
       await prisma.$transaction(async (tx) => {
         const user = await tx.user.create({
@@ -294,7 +295,11 @@ describe('Customer authentication (e2e)', () => {
         .expect(400);
       await http()
         .post('/api/auth/login')
-        .send({ email: verifiedEmail, password: PASSWORD, role: 'SUPER_ADMIN' })
+        .send({
+          email: verifiedEmail,
+          password: PASSWORD,
+          role: 'SENIOR_SUPER_ADMIN',
+        })
         .expect(400);
     });
   });

@@ -3,7 +3,13 @@ import { envSchema } from './env.schema.js';
 const DATABASE_URL = 'postgresql://user:pass@localhost:5432/ceylora_test';
 const EMAIL_VERIFICATION_URL = 'http://localhost:5173/verify-email';
 const JWT_ACCESS_SECRET = 'test-secret-that-is-at-least-32-characters';
-const required = { DATABASE_URL, EMAIL_VERIFICATION_URL, JWT_ACCESS_SECRET };
+const MFA_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+const required = {
+  DATABASE_URL,
+  EMAIL_VERIFICATION_URL,
+  JWT_ACCESS_SECRET,
+  MFA_ENCRYPTION_KEY,
+};
 
 /** Fields that failed validation, so each test checks the field it targets. */
 const failingFields = (input: Record<string, unknown>): string[] => {
@@ -21,6 +27,7 @@ describe('envSchema', () => {
       DATABASE_URL,
       EMAIL_VERIFICATION_URL,
       JWT_ACCESS_SECRET,
+      MFA_ENCRYPTION_KEY,
       JWT_ACCESS_TTL_SECONDS: 900,
       REFRESH_TOKEN_TTL_DAYS: 7,
       CORS_ORIGINS: [],
@@ -59,6 +66,19 @@ describe('envSchema', () => {
     expect(failingFields({ ...required, DATABASE_URL: value })).toContain(
       'DATABASE_URL',
     );
+  });
+
+  it.each([
+    undefined,
+    '',
+    'too-short',
+    Buffer.alloc(16).toString('base64'),
+    Buffer.alloc(33).toString('base64'),
+    '!'.repeat(43),
+  ])('rejects a missing or malformed MFA_ENCRYPTION_KEY: %j', (value) => {
+    expect(failingFields({ ...required, MFA_ENCRYPTION_KEY: value })).toEqual([
+      'MFA_ENCRYPTION_KEY',
+    ]);
   });
 
   describe('EMAIL_VERIFICATION_URL', () => {

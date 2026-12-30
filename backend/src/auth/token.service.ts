@@ -31,6 +31,8 @@ export interface AccessTokenClaims {
   /** Session id, so a token can be tied back to a revocable session. */
   sid: string;
   role: RoleName;
+  /** Present only if the session was started with MFA. */
+  mfa?: true;
 }
 
 export interface SignedAccessToken {
@@ -52,7 +54,11 @@ export class TokenService {
 
   async signAccessToken(claims: AccessTokenClaims): Promise<SignedAccessToken> {
     const accessToken = await this.jwt.signAsync(
-      { sid: claims.sid, role: claims.role },
+      {
+        sid: claims.sid,
+        role: claims.role,
+        ...(claims.mfa && { mfa: true }),
+      },
       { subject: claims.sub, expiresIn: this.ttlSeconds },
     );
     return { accessToken, expiresIn: this.ttlSeconds };
@@ -65,6 +71,11 @@ export class TokenService {
     if (!payload.sub || !payload.sid || !payload.role) {
       throw new Error('Access token is missing required claims');
     }
-    return { sub: payload.sub, sid: payload.sid, role: payload.role };
+    return {
+      sub: payload.sub,
+      sid: payload.sid,
+      role: payload.role,
+      ...(payload.mfa === true && { mfa: true }),
+    };
   }
 }

@@ -163,7 +163,7 @@ describe('registerSchema', () => {
   });
 
   describe('unknown fields', () => {
-    it.each([{ role: 'SUPER_ADMIN' }, { isEmailVerified: true }])(
+    it.each([{ role: 'SENIOR_SUPER_ADMIN' }, { isEmailVerified: true }])(
       'rejects %o',
       (extra) => {
         const result = registerSchema.safeParse({ ...valid, ...extra });

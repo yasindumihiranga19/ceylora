@@ -43,7 +43,7 @@ describe('loginSchema', () => {
     const result = loginSchema.safeParse({
       email: 'nimal@ceylora.example',
       password: 'x',
-      role: 'SUPER_ADMIN',
+      role: 'SENIOR_SUPER_ADMIN',
     });
 
     expect(result.error?.issues[0]?.code).toBe('unrecognized_keys');

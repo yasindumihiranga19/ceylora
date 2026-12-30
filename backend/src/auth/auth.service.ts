@@ -28,6 +28,15 @@ export const INVALID_CREDENTIALS = 'Invalid email or password';
 export const INVALID_SESSION = 'Invalid or expired session';
 export const EMAIL_NOT_VERIFIED = 'EMAIL_NOT_VERIFIED';
 
+/** Only for someone who has proved they know the password. */
+export const emailNotVerified = () =>
+  new ForbiddenException({
+    statusCode: 403,
+    error: 'Forbidden',
+    code: EMAIL_NOT_VERIFIED,
+    message: 'Email address has not been verified',
+  });
+
 export interface AccessTokenResponse {
   accessToken: string;
   tokenType: 'Bearer';
@@ -65,6 +74,12 @@ export interface RegisteredUser {
   createdAt: Date;
 }
 
+/** An EMAIL account whose password has just been checked. */
+export interface PasswordAccount {
+  id: string;
+  passwordHash: string;
+}
+
 const safeUserFields = {
   id: true,
   firstName: true,
@@ -98,48 +113,20 @@ export class AuthService {
     dto: LoginDto,
     metadata: SessionMetadata,
   ): Promise<AuthResult<LoginResponse>> {
-    // The DTO has already trimmed and lowercased the email.
-    const user = await this.prisma.user.findUnique({
-      where: { email: dto.email },
-      select: {
-        ...eligibilitySelect,
-        firstName: true,
-        lastName: true,
-        email: true,
-        accounts: {
-          where: { provider: AuthProvider.EMAIL },
-          select: { id: true, passwordHash: true },
-        },
-      },
-    });
-    const account = user?.accounts[0];
-    const storedHash = account?.passwordHash ?? null;
-
-    // Always run one Argon2 verification, even for unknown emails.
-    const passwordMatches = await this.verifyPassword(
-      storedHash ?? (await this.getDummyHash()),
-      dto.password,
-    );
-    if (!user || !account || !storedHash || !passwordMatches) {
-      throw new UnauthorizedException(INVALID_CREDENTIALS);
-    }
+    const user = await this.verifyCredentials(dto);
+    if (!user) throw new UnauthorizedException(INVALID_CREDENTIALS);
 
     switch (checkCustomerEligibility(user)) {
       case 'inactive':
       case 'not_customer':
         throw new UnauthorizedException(INVALID_CREDENTIALS);
       case 'unverified':
-        throw new ForbiddenException({
-          statusCode: 403,
-          error: 'Forbidden',
-          code: EMAIL_NOT_VERIFIED,
-          message: 'Email address has not been verified',
-        });
+        throw emailNotVerified();
       case 'eligible':
         break;
     }
 
-    await this.upgradeHashIfNeeded(account.id, storedHash, dto.password);
+    await this.upgradeHashIfNeeded(user.account, dto.password);
 
     const refresh = await this.sessions.create(user.id, metadata);
     const access = await this.tokens.signAccessToken({
@@ -164,6 +151,37 @@ export class AuthService {
     };
   }
 
+  /**
+   * Finds the user behind an email and password, or null for any failure.
+   * Says nothing about whether they may sign in: the caller must check that.
+   */
+  async verifyCredentials(dto: LoginDto) {
+    // The DTO has already trimmed and lowercased the email.
+    const user = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+      select: {
+        ...eligibilitySelect,
+        firstName: true,
+        lastName: true,
+        email: true,
+        accounts: {
+          where: { provider: AuthProvider.EMAIL },
+          select: { id: true, passwordHash: true },
+        },
+      },
+    });
+    const account = user?.accounts[0];
+    const storedHash = account?.passwordHash ?? null;
+
+    // Always run one Argon2 verification, even for unknown emails.
+    const passwordMatches = await this.verifyPassword(
+      storedHash ?? (await this.getDummyHash()),
+      dto.password,
+    );
+    if (!user || !account || !storedHash || !passwordMatches) return null;
+    return { ...user, account: { id: account.id, passwordHash: storedHash } };
+  }
+
   /** Rotates the refresh token and issues a new access token. */
   async refresh(
     rawRefreshToken: string,
@@ -178,6 +196,7 @@ export class AuthService {
       sub: result.userId,
       sid: result.refresh.sessionId,
       role: result.role,
+      ...(result.mfa && { mfa: true }),
     });
     return {
       body: { ...access, tokenType: 'Bearer' },
@@ -209,12 +228,11 @@ export class AuthService {
   }
 
   /** Re-hashes with current Argon2 settings if the stored hash is weaker. */
-  private async upgradeHashIfNeeded(
-    accountId: string,
-    storedHash: string,
+  async upgradeHashIfNeeded(
+    { id: accountId, passwordHash }: PasswordAccount,
     password: string,
   ): Promise<void> {
-    if (!needsRehash(storedHash)) return;
+    if (!needsRehash(passwordHash)) return;
     try {
       await this.prisma.authAccount.update({
         where: { id: accountId },

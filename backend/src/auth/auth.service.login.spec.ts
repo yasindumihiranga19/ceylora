@@ -250,14 +250,17 @@ describe('AuthService login, refresh and logout', () => {
       await expectInvalidCredentials();
     });
 
-    it('rejects a SUPER_ADMIN with the generic 401', async () => {
-      prisma.user.findUnique.mockResolvedValue({
-        ...customer,
-        roles: [{ role: { name: 'SUPER_ADMIN' } }],
-      });
+    it.each(['SENIOR_SUPER_ADMIN', 'JUNIOR_SUPER_ADMIN'])(
+      'rejects a %s with the generic 401',
+      async (name) => {
+        prisma.user.findUnique.mockResolvedValue({
+          ...customer,
+          roles: [{ role: { name } }],
+        });
 
-      await expectInvalidCredentials();
-    });
+        await expectInvalidCredentials();
+      },
+    );
 
     it('rejects an unverified email with 403 EMAIL_NOT_VERIFIED', async () => {
       prisma.user.findUnique.mockResolvedValue({

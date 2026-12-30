@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
+import { Public } from '../authorization/access.decorators.js';
 import {
   type AccessTokenResponse,
   AuthService,
@@ -49,6 +50,8 @@ export const EMAIL_VERIFIED_MESSAGE = 'Email verified successfully';
 export const RESEND_VERIFICATION_MESSAGE =
   'If this email belongs to an account awaiting verification, a new verification link has been sent';
 
+// Public per method, not per controller: a new route here is denied until it
+// declares its own access.
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -56,11 +59,13 @@ export class AuthController {
     private readonly emailVerification: EmailVerificationService,
   ) {}
 
+  @Public()
   @Post('register')
   register(@Body({ schema: registerSchema }) dto: RegisterDto) {
     return this.authService.register(dto);
   }
 
+  @Public()
   @Post('verify-email')
   @HttpCode(HttpStatus.OK)
   async verifyEmail(
@@ -70,6 +75,7 @@ export class AuthController {
     return { message: EMAIL_VERIFIED_MESSAGE };
   }
 
+  @Public()
   @Post('resend-verification')
   @HttpCode(HttpStatus.ACCEPTED)
   @UseGuards(ThrottlerGuard)
@@ -82,6 +88,7 @@ export class AuthController {
   }
 
   /** Returns an access token; the refresh token is set as an HttpOnly cookie. */
+  @Public()
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
@@ -101,6 +108,7 @@ export class AuthController {
   }
 
   /** Rotates the refresh cookie and returns a new access token. */
+  @Public()
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
@@ -124,7 +132,8 @@ export class AuthController {
     }
   }
 
-  /** Revokes the current session and clears the cookie. Safe to repeat. */
+  /** Revokes the current session and clears the cookie. Safe to repeat. Public: the refresh cookie is the credential. */
+  @Public()
   @Post('logout')
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(

@@ -1,4 +1,3 @@
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -14,8 +13,14 @@ enum AuthProvider {
 }
 
 enum RoleName {
-  SUPER_ADMIN
+  SENIOR_SUPER_ADMIN
+  JUNIOR_SUPER_ADMIN
   CUSTOMER
+}
+
+enum MfaMethod {
+  TOTP
+  RECOVERY_CODE
 }
 
 /// DB CHECK users_email_normalized_chk: email = lower(btrim(email)) (raw SQL in migration)
@@ -37,6 +42,10 @@ model User {
   passwordResetTokens     PasswordResetToken[]
   sessions                Session[]
 
+  adminMfa             AdminMfa?
+  mfaRecoveryCodes     MfaRecoveryCode[]
+  adminLoginChallenges AdminLoginChallenge[]
+
   @@map("users")
 }
 
@@ -51,7 +60,7 @@ model Role {
   @@map("roles")
 }
 
-/// Each user holds at most one role (SUPER_ADMIN or CUSTOMER), enforced by @@unique([userId]).
+/// Each user holds at most one role (SENIOR_SUPER_ADMIN, JUNIOR_SUPER_ADMIN or CUSTOMER), enforced by @@unique([userId]).
 model UserRole {
   userId     String   @map("user_id") @db.Uuid
   roleId     String   @map("role_id") @db.Uuid
@@ -123,8 +132,71 @@ model Session {
   createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  adminSession AdminSession?
 
   @@index([userId, expiresAt])
   @@map("sessions")
+}
+
+/// An admin's authenticator app. MFA is in force only once activatedAt is set.
+model AdminMfa {
+  userId          String    @id @map("user_id") @db.Uuid
+  /// AES-256-GCM, bound to userId. Never store or log the plain secret.
+  secretEncrypted String    @map("secret_encrypted") @db.VarChar(255)
+  activatedAt     DateTime? @map("activated_at") @db.Timestamptz(3)
+  /// The newest 30-second step whose code was accepted: it and older ones are spent.
+  lastUsedStep    Int?      @map("last_used_step")
+  /// Consecutive failures across all logins; reset by a success or a lock.
+  failedAttempts  Int       @default(0) @map("failed_attempts")
+  lockedUntil     DateTime? @map("locked_until") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("admin_mfa")
+}
+
+/// Used and revoked codes are kept as a record for audit logging.
+model MfaRecoveryCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  codeHash  String    @unique @map("code_hash") @db.VarChar(255)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  /// Set when a newer set of codes replaced this one.
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("mfa_recovery_codes")
+}
+
+/// Proof that an admin's password was correct, waiting for the MFA step.
+model AdminLoginChallenge {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash") @db.VarChar(255)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  consumedAt DateTime? @map("consumed_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("admin_login_challenges")
+}
+
+/// Marks a session as started with MFA. Without this row, no session can be
+/// refreshed by an admin.
+model AdminSession {
+  sessionId     String    @id @map("session_id") @db.Uuid
+  mfaMethod     MfaMethod @map("mfa_method")
+  mfaVerifiedAt DateTime  @map("mfa_verified_at") @db.Timestamptz(3)
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("admin_sessions")
 }

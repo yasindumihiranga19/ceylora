@@ -2,10 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import type { Env } from '../config/env.schema.js';
-import type { RoleName } from '../generated/prisma/client.js';
+import type { Prisma, RoleName } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { adminEligibility } from './admin-eligibility.js';
 import {
   checkCustomerEligibility,
+  type EligibilityCandidate,
   eligibilitySelect,
 } from './customer-eligibility.js';
 import { generateSecureToken, hashSecureToken } from './secure-token.js';
@@ -36,6 +38,8 @@ export type RotationResult =
       refresh: IssuedRefreshToken;
       userId: string;
       role: RoleName;
+      /** Whether this is an admin session, started with MFA. */
+      mfa: boolean;
     }
   /** Unknown, malformed, revoked or expired. */
   | { status: 'invalid' }
@@ -63,18 +67,22 @@ export class SessionService {
     this.ttlMs = config.get('REFRESH_TOKEN_TTL_DAYS', { infer: true }) * DAY_MS;
   }
 
-  /** Starts a session whose lifetime is fixed from now. */
+  /**
+   * Starts a session whose lifetime is fixed from now. Pass a transaction
+   * client to make it part of a larger all-or-nothing step.
+   */
   async create(
     userId: string,
     metadata: SessionMetadata,
     now = new Date(),
+    client: Pick<Prisma.TransactionClient, 'session'> = this.prisma,
   ): Promise<IssuedRefreshToken> {
     // The id is generated here so the token is known before the single insert.
     const sessionId = randomUUID();
     const secret = generateSecureToken();
     const expiresAt = new Date(now.getTime() + this.ttlMs);
 
-    await this.prisma.session.create({
+    await client.session.create({
       data: {
         id: sessionId,
         userId,
@@ -120,7 +128,8 @@ export class SessionService {
             where: { id: sessionId },
             select: { expiresAt: true, user: { select: eligibilitySelect } },
           });
-          if (checkCustomerEligibility(session.user) !== 'eligible') {
+          const mfa = await this.isMfaAdminSession(tx, sessionId, session.user);
+          if (!mfa && checkCustomerEligibility(session.user) !== 'eligible') {
             await tx.session.update({
               where: { id: sessionId },
               data: { revokedAt: now },
@@ -135,8 +144,9 @@ export class SessionService {
               expiresAt: session.expiresAt,
             },
             userId: session.user.id,
-            // Eligible implies exactly one role, CUSTOMER.
+            // Eligible implies exactly one role.
             role: session.user.roles[0].role.name,
+            mfa,
           };
         }
 
@@ -161,6 +171,23 @@ export class SessionService {
     );
 
     return result;
+  }
+
+  /**
+   * An admin may keep only a session that began with MFA. A session opened as
+   * a customer does not become an admin session if the user is promoted.
+   */
+  private async isMfaAdminSession(
+    tx: Prisma.TransactionClient,
+    sessionId: string,
+    user: EligibilityCandidate,
+  ): Promise<boolean> {
+    if (adminEligibility(user).status !== 'eligible') return false;
+    const adminSession = await tx.adminSession.findUnique({
+      where: { sessionId },
+      select: { sessionId: true },
+    });
+    return adminSession !== null;
   }
 
   /**

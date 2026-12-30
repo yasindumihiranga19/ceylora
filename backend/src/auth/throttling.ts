@@ -19,3 +19,5 @@ export const REFRESH_THROTTLE = { default: { ttl: MINUTE_MS, limit: 20 } };
 export const RESEND_VERIFICATION_THROTTLE = {
   default: { ttl: MINUTE_MS, limit: 3 },
 };
+/** Per IP; wrong codes are also limited per account (MAX_FAILED_ATTEMPTS). */
+export const MFA_THROTTLE = { default: { ttl: MINUTE_MS, limit: 10 } };

@@ -27,7 +27,7 @@ import { jwtModuleOptions, TokenService } from './token.service.js';
     SessionService,
     TokenService,
   ],
-  exports: [AuthService],
+  exports: [AuthService, SessionService, TokenService],
   controllers: [AuthController],
 })
 export class AuthModule {}

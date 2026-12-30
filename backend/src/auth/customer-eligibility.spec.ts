@@ -22,7 +22,14 @@ describe('checkCustomerEligibility', () => {
   });
 
   it.each([
-    ['a SUPER_ADMIN', [{ role: { name: 'SUPER_ADMIN' as const } }]],
+    [
+      'a SENIOR_SUPER_ADMIN',
+      [{ role: { name: 'SENIOR_SUPER_ADMIN' as const } }],
+    ],
+    [
+      'a JUNIOR_SUPER_ADMIN',
+      [{ role: { name: 'JUNIOR_SUPER_ADMIN' as const } }],
+    ],
     ['a user without a role', []],
   ])('rejects %s', (_case, roles) => {
     expect(checkCustomerEligibility({ ...customer, roles })).toBe(
@@ -42,7 +49,7 @@ describe('checkCustomerEligibility', () => {
         ...customer,
         isActive: false,
         isEmailVerified: false,
-        roles: [{ role: { name: 'SUPER_ADMIN' } }],
+        roles: [{ role: { name: 'SENIOR_SUPER_ADMIN' } }],
       }),
     ).toBe('inactive');
   });
@@ -52,7 +59,7 @@ describe('checkCustomerEligibility', () => {
       checkCustomerEligibility({
         ...customer,
         isEmailVerified: false,
-        roles: [{ role: { name: 'SUPER_ADMIN' } }],
+        roles: [{ role: { name: 'SENIOR_SUPER_ADMIN' } }],
       }),
     ).toBe('not_customer');
   });

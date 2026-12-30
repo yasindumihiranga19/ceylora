@@ -18,6 +18,11 @@ const isVerificationPageUrl = (value: string): boolean => {
   return ['http:', 'https:'].includes(url.protocol) && url.hash === '';
 };
 
+/** 32 random bytes in base64 or base64url: an AES-256 key. */
+const isAes256Key = (value: string): boolean =>
+  /^[A-Za-z0-9+/_-]{43}=?$/.test(value) &&
+  Buffer.from(value, 'base64').length === 32;
+
 export const envSchema = z
   .object({
     NODE_ENV: z
@@ -37,6 +42,12 @@ export const envSchema = z
     JWT_ACCESS_SECRET: z
       .string({ error: 'is required' })
       .min(32, { error: 'must be at least 32 characters' }),
+    // Encrypts admin TOTP secrets at rest. Losing or changing it makes every
+    // enrolled authenticator unusable. Generate with:
+    // node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+    MFA_ENCRYPTION_KEY: z
+      .string({ error: 'is required' })
+      .refine(isAes256Key, { error: 'must be 32 random bytes in base64' }),
     // Short-lived by design: 15 minutes unless overridden (1 minute to 1 hour).
     JWT_ACCESS_TTL_SECONDS: z.coerce
       .number()

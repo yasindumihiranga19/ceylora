@@ -3,6 +3,7 @@
  * refuses to continue unless DATABASE_URL points at a dedicated test database,
  * so e2e tests can never write to the development database (ceylora_db).
  */
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
@@ -21,6 +22,9 @@ for (const [key, value] of Object.entries(
 )) {
   process.env[key] = value;
 }
+
+// A throwaway key unless .env.test sets one: test secrets need not outlive the run.
+process.env.MFA_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
 
 const databaseUrl = process.env.DATABASE_URL ?? '';
 const databaseName = URL.canParse(databaseUrl)

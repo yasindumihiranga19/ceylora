@@ -104,6 +104,19 @@ describe('TokenService', () => {
     );
   });
 
+  it('carries the MFA mark only when it was signed in', async () => {
+    const plain = await service.signAccessToken(claims);
+    const mfa = await service.signAccessToken({ ...claims, mfa: true });
+
+    expect(decode(plain.accessToken).payload).not.toHaveProperty('mfa');
+    await expect(
+      service.verifyAccessToken(plain.accessToken),
+    ).resolves.not.toHaveProperty('mfa');
+    await expect(
+      service.verifyAccessToken(mfa.accessToken),
+    ).resolves.toHaveProperty('mfa', true);
+  });
+
   it('rejects a token once it has expired', async () => {
     const { accessToken } = await service.signAccessToken(claims);
     vi.setSystemTime(NOW.getTime() + (TTL_SECONDS + 1) * 1000);
@@ -117,7 +130,10 @@ describe('TokenService', () => {
     const { accessToken } = await service.signAccessToken(claims);
     const [header, , signature] = accessToken.split('.');
     const forged = Buffer.from(
-      JSON.stringify({ ...decode(accessToken).payload, role: 'SUPER_ADMIN' }),
+      JSON.stringify({
+        ...decode(accessToken).payload,
+        role: 'SENIOR_SUPER_ADMIN',
+      }),
     ).toString('base64url');
 
     await expect(

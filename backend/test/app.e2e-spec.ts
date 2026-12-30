@@ -4,6 +4,7 @@ import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { z } from 'zod';
 import { configureApp } from './../src/app.setup.js';
+import { Public } from './../src/authorization/access.decorators.js';
 
 const ALLOWED_ORIGIN = 'http://localhost:5173';
 const OTHER_ORIGIN = 'http://evil.example';
@@ -11,6 +12,7 @@ const OTHER_ORIGIN = 'http://evil.example';
 const probeSchema = z.strictObject({ name: z.string() });
 
 /** Test-only route: no real route accepts input yet. */
+@Public()
 @Controller('probe')
 class ProbeController {
   @Post()

@@ -30,6 +30,7 @@ describe('SessionService', () => {
       findUnique: vi.fn(),
       update: vi.fn(),
     },
+    adminSession: { findUnique: vi.fn() },
   };
   const prisma = {
     session: { create: vi.fn(), updateMany: vi.fn() },
@@ -43,6 +44,7 @@ describe('SessionService', () => {
     vi.clearAllMocks();
     prisma.session.create.mockResolvedValue({ id: SESSION_ID });
     tx.session.update.mockResolvedValue({});
+    tx.adminSession.findUnique.mockResolvedValue(null);
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -163,14 +165,61 @@ describe('SessionService', () => {
           status: 'rotated',
           userId: USER_ID,
           role: 'CUSTOMER',
+          mfa: false,
+        });
+        expect(tx.adminSession.findUnique).not.toHaveBeenCalled();
+      });
+
+      it.each(['SENIOR_SUPER_ADMIN', 'JUNIOR_SUPER_ADMIN'])(
+        'rotates a %s session that was started with MFA',
+        async (name) => {
+          tx.session.findUniqueOrThrow.mockResolvedValue({
+            expiresAt: SESSION_EXPIRES,
+            user: { ...eligibleUser, roles: [{ role: { name } }] },
+          });
+          tx.adminSession.findUnique.mockResolvedValue({
+            sessionId: SESSION_ID,
+          });
+
+          await expect(service.rotate(RAW, NOW)).resolves.toMatchObject({
+            status: 'rotated',
+            role: name,
+            mfa: true,
+          });
+        },
+      );
+
+      it('revokes the MFA session of a disabled admin', async () => {
+        tx.session.findUniqueOrThrow.mockResolvedValue({
+          expiresAt: SESSION_EXPIRES,
+          user: {
+            ...eligibleUser,
+            isActive: false,
+            roles: [{ role: { name: 'SENIOR_SUPER_ADMIN' } }],
+          },
+        });
+        tx.adminSession.findUnique.mockResolvedValue({ sessionId: SESSION_ID });
+
+        await expect(service.rotate(RAW, NOW)).resolves.toEqual({
+          status: 'ineligible',
         });
       });
 
       it.each([
         ['deactivated', { ...eligibleUser, isActive: false }],
         [
-          'no longer a customer',
-          { ...eligibleUser, roles: [{ role: { name: 'SUPER_ADMIN' } }] },
+          'now a SENIOR_SUPER_ADMIN',
+          {
+            ...eligibleUser,
+            roles: [{ role: { name: 'SENIOR_SUPER_ADMIN' } }],
+          },
+        ],
+        [
+          'now a JUNIOR_SUPER_ADMIN',
+          {
+            ...eligibleUser,
+            roles: [{ role: { name: 'JUNIOR_SUPER_ADMIN' } }],
+          },
         ],
       ])('revokes the session if the user is %s', async (_case, user) => {
         tx.session.findUniqueOrThrow.mockResolvedValue({
