@@ -55,9 +55,12 @@ const customer = {
 
 describe('AuthService login, refresh and logout', () => {
   let service: AuthService;
+  // The client inside the transaction that starts the session.
+  const tx = { $queryRaw: vi.fn(), user: { findFirst: vi.fn() } };
   const prisma = {
     user: { findUnique: vi.fn() },
-    authAccount: { update: vi.fn() },
+    authAccount: { updateMany: vi.fn() },
+    $transaction: vi.fn((run: (client: typeof tx) => unknown) => run(tx)),
   };
   const sessions = { create: vi.fn(), rotate: vi.fn(), revoke: vi.fn() };
   const tokens = { signAccessToken: vi.fn() };
@@ -65,6 +68,7 @@ describe('AuthService login, refresh and logout', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     prisma.user.findUnique.mockResolvedValue(customer);
+    tx.user.findFirst.mockResolvedValue({ id: USER_ID });
     vi.mocked(verify).mockResolvedValue(true);
     vi.mocked(needsRehash).mockReturnValue(false);
     vi.mocked(hash).mockResolvedValue(DUMMY_HASH);
@@ -119,7 +123,12 @@ describe('AuthService login, refresh and logout', () => {
     it('starts a session with the request metadata and signs an access token for it', async () => {
       await service.login(dto, metadata);
 
-      expect(sessions.create).toHaveBeenCalledWith(USER_ID, metadata);
+      expect(sessions.create).toHaveBeenCalledWith(
+        USER_ID,
+        metadata,
+        expect.any(Date),
+        tx,
+      );
       expect(tokens.signAccessToken).toHaveBeenCalledWith({
         sub: USER_ID,
         sid: SESSION_ID,
@@ -152,17 +161,43 @@ describe('AuthService login, refresh and logout', () => {
     it('does not rehash a current hash', async () => {
       await service.login(dto, metadata);
 
-      expect(prisma.authAccount.update).not.toHaveBeenCalled();
+      expect(prisma.authAccount.updateMany).not.toHaveBeenCalled();
     });
 
-    it('upgrades an outdated hash after a successful login', async () => {
+    it('locks the user, then checks the password is still the one verified', async () => {
+      await service.login(dto, metadata);
+
+      expect(tx.user.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: USER_ID,
+          isActive: true,
+          accounts: { some: { id: ACCOUNT_ID, passwordHash: STORED_HASH } },
+        },
+        select: { id: true },
+      });
+      const [lock, check, create] = [
+        tx.$queryRaw,
+        tx.user.findFirst,
+        sessions.create,
+      ].map((mock) => mock.mock.invocationCallOrder[0]);
+      expect(lock).toBeLessThan(check);
+      expect(check).toBeLessThan(create);
+    });
+
+    it('starts no session if the account changed while logging in', async () => {
+      tx.user.findFirst.mockResolvedValue(null);
+
+      await expectInvalidCredentials();
+    });
+
+    it('upgrades an outdated hash after a successful login, unless it changed', async () => {
       vi.mocked(needsRehash).mockReturnValue(true);
       vi.mocked(hash).mockResolvedValue('$argon2id$new');
 
       await service.login(dto, metadata);
 
-      expect(prisma.authAccount.update).toHaveBeenCalledWith({
-        where: { id: ACCOUNT_ID },
+      expect(prisma.authAccount.updateMany).toHaveBeenCalledWith({
+        where: { id: ACCOUNT_ID, passwordHash: STORED_HASH },
         data: { passwordHash: '$argon2id$new' },
       });
     });
@@ -172,7 +207,7 @@ describe('AuthService login, refresh and logout', () => {
         .spyOn(Logger.prototype, 'error')
         .mockImplementation(() => undefined);
       vi.mocked(needsRehash).mockReturnValue(true);
-      prisma.authAccount.update.mockRejectedValue(new Error('db down'));
+      prisma.authAccount.updateMany.mockRejectedValue(new Error('db down'));
 
       await expect(service.login(dto, metadata)).resolves.toBeDefined();
       expect(String(logError.mock.calls[0][0])).not.toContain(dto.password);

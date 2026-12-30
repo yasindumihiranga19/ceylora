@@ -17,6 +17,7 @@ import {
   type AdminInvitationMessage,
   type EmailVerificationMessage,
   Mailer,
+  type PasswordResetMessage,
 } from './../src/mail/mailer.js';
 import { StartupChecks } from './../src/startup/startup-checks.js';
 import { codeForKey } from './support/authenticator.js';
@@ -55,6 +56,7 @@ if (!usable) {
 
 const verifications: EmailVerificationMessage[] = [];
 const invitations: AdminInvitationMessage[] = [];
+const resets: PasswordResetMessage[] = [];
 const mailer: Mailer = {
   delivers: true,
   sendEmailVerification: (message) => {
@@ -63,6 +65,11 @@ const mailer: Mailer = {
   },
   sendAdminInvitation: (message) => {
     invitations.push(message);
+    return Promise.resolve();
+  },
+  sendPasswordChanged: () => Promise.resolve(),
+  sendPasswordReset: (message) => {
+    resets.push(message);
     return Promise.resolve();
   },
 };
@@ -160,6 +167,22 @@ describe.skipIf(!usable)('Runtime database role (e2e)', () => {
     await runtime.$executeRawUnsafe(check);
   });
 
+  it('fails the deployment check without access to reset tokens', async () => {
+    const [check] = readStatements('03-verify-runtime.sql', ROLE);
+    // The failure also undoes the REVOKE.
+    const attempt = owner.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        `REVOKE INSERT ON password_reset_tokens FROM ${ROLE}`,
+      );
+      await tx.$executeRawUnsafe(`SET LOCAL ROLE ${ROLE}`);
+      await tx.$executeRawUnsafe(check);
+    });
+
+    await expect(attempt).rejects.toThrow(
+      'Not separated: the role cannot INSERT password reset tokens',
+    );
+  });
+
   // Each would be harmless even if allowed: no row matches, or it is undone.
   it.each([
     'UPDATE audit_logs SET action = action WHERE false',
@@ -186,7 +209,8 @@ describe.skipIf(!usable)('Runtime database role (e2e)', () => {
     'DELETE FROM users WHERE false',
     'DELETE FROM admin_mfa WHERE false',
     'SELECT * FROM _prisma_migrations LIMIT 1',
-    'SELECT * FROM password_reset_tokens LIMIT 1',
+    'DELETE FROM password_reset_tokens WHERE false',
+    'TRUNCATE password_reset_tokens',
     'SELECT * FROM admin_recovery_keys LIMIT 1',
     'DELETE FROM admin_recovery_keys WHERE false',
   ])('refuses: %s', async (sql) => {
@@ -250,6 +274,26 @@ describe.skipIf(!usable)('Runtime database role (e2e)', () => {
       .set('Cookie', cookieOf(login))
       .expect(200);
     await post('auth/logout').set('Cookie', cookieOf(refreshed)).expect(204);
+
+    await post('auth/forgot-password', { email }).expect(202);
+    await vi.waitFor(() => expect(resets.at(-1)?.to).toBe(email));
+    const changed = 'Cardamom#2026';
+    await post('auth/reset-password', {
+      token: tokenIn(resets.at(-1)!.resetUrl),
+      password: changed,
+    }).expect(200);
+    const again = await post('auth/login', { email, password: changed });
+    const { accessToken } = again.body as { accessToken: string };
+    await request(app.getHttpServer())
+      .patch('/api/customers/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ lastName: 'Perera' })
+      .expect(200);
+    await post(
+      'customers/me/password',
+      { currentPassword: changed, newPassword: PASSWORD },
+      accessToken,
+    ).expect(204);
   });
 
   it('supports everything admins do, with audit records', async () => {
@@ -349,7 +393,25 @@ describe.skipIf(!usable)('Runtime database role (e2e)', () => {
         token,
       ).expect(200);
     }
-    for (const path of ['accounts', 'invitations', 'audit-logs']) {
+    const customer = await owner.user.create({
+      data: {
+        firstName: 'Test',
+        email: newEmail(),
+        roles: { create: { role: { connect: { name: 'CUSTOMER' } } } },
+      },
+    });
+    for (const action of ['revoke-sessions', 'deactivate', 'activate']) {
+      await post(`admin/customers/${customer.id}/${action}`, {}, token).expect(
+        200,
+      );
+    }
+    for (const path of [
+      'accounts',
+      'invitations',
+      'audit-logs',
+      'customers',
+      `customers/${customer.id}`,
+    ]) {
       await request(app.getHttpServer())
         .get(`/api/admin/${path}`)
         .set('Authorization', `Bearer ${token}`)
@@ -373,6 +435,10 @@ describe.skipIf(!usable)('Runtime database role (e2e)', () => {
       'ADMIN_RECOVERY_CODE_USED',
       'ADMIN_SESSIONS_REVOKED',
       'AUTHORIZATION_DENIED',
+      'CUSTOMER_ACCOUNT_ACTIVATED',
+      'CUSTOMER_ACCOUNT_DEACTIVATED',
+      'CUSTOMER_DETAILS_VIEWED',
+      'CUSTOMER_SESSIONS_REVOKED',
     ]);
   });
 });

@@ -17,6 +17,20 @@ export interface AdminInvitationMessage {
   expiresAt: Date;
 }
 
+export interface PasswordResetMessage {
+  to: string;
+  firstName: string;
+  /** Contains the reset token: never log it. */
+  resetUrl: string;
+  expiresAt: Date;
+}
+
+/** Deliberately nothing secret: no link, token, password or name. */
+export interface PasswordChangedMessage {
+  to: string;
+  changedAt: Date;
+}
+
 /**
  * Sends transactional email. Code depends on this abstraction only; adding a
  * real provider means implementing it and binding it in MailModule. Each
@@ -31,6 +45,10 @@ export abstract class Mailer {
   ): Promise<void>;
 
   abstract sendAdminInvitation(message: AdminInvitationMessage): Promise<void>;
+
+  abstract sendPasswordReset(message: PasswordResetMessage): Promise<void>;
+
+  abstract sendPasswordChanged(message: PasswordChangedMessage): Promise<void>;
 }
 
 /** Where development emails are written, relative to the working directory. Git-ignored. */
@@ -39,8 +57,9 @@ export const DEV_OUTBOX = '.dev-mail';
 /**
  * Stand-in for a real provider outside production: writes the email to the
  * log instead of sending it. The verification link (which contains the token)
- * is logged in development only. An invitation link opens an admin account, so
- * it is never logged: in development the email is saved to a local file.
+ * is logged in development only. Invitation and password reset links open an
+ * account, so they are never logged: in development the email is saved to a
+ * local file.
  */
 export class LoggingMailer extends Mailer {
   readonly delivers = false;
@@ -62,15 +81,36 @@ export class LoggingMailer extends Mailer {
     return Promise.resolve();
   }
 
-  async sendAdminInvitation(message: AdminInvitationMessage): Promise<void> {
+  sendAdminInvitation(message: AdminInvitationMessage): Promise<void> {
+    return this.save(
+      'Admin invitation',
+      message.to,
+      adminInvitationText(message),
+    );
+  }
+
+  sendPasswordReset(message: PasswordResetMessage): Promise<void> {
+    return this.save('Password reset', message.to, passwordResetText(message));
+  }
+
+  sendPasswordChanged(message: PasswordChangedMessage): Promise<void> {
+    return this.save(
+      'Password notice',
+      message.to,
+      passwordChangedText(message),
+    );
+  }
+
+  private async save(kind: string, to: string, text: string): Promise<void> {
     if (!this.includeLinks) {
-      this.logger.log(`Admin invitation for ${message.to} (link not logged)`);
+      this.logger.log(`${kind} for ${to} (link not logged)`);
       return;
     }
     await mkdir(this.outbox, { recursive: true });
-    const file = join(this.outbox, `admin-invitation-${randomUUID()}.txt`);
-    await writeFile(file, adminInvitationText(message), { mode: 0o600 });
-    this.logger.log(`Admin invitation for ${message.to} saved to ${file}`);
+    const name = kind.toLowerCase().replace(' ', '-');
+    const file = join(this.outbox, `${name}-${randomUUID()}.txt`);
+    await writeFile(file, text, { mode: 0o600 });
+    this.logger.log(`${kind} for ${to} saved to ${file}`);
   }
 }
 
@@ -86,6 +126,32 @@ const adminInvitationText = (message: AdminInvitationMessage): string =>
     '',
     `The link works once and expires at ${message.expiresAt.toISOString()}.`,
     'If you did not expect this email, you can ignore it.',
+    '',
+  ].join('\n');
+
+const passwordResetText = (message: PasswordResetMessage): string =>
+  [
+    `To: ${message.to}`,
+    'Subject: Reset your CEYLORA password',
+    '',
+    `Hello ${message.firstName},`,
+    'Open this link to choose a new password:',
+    '',
+    message.resetUrl,
+    '',
+    `The link works once and expires at ${message.expiresAt.toISOString()}.`,
+    'If you did not ask for this, you can ignore it: your password is unchanged.',
+    '',
+  ].join('\n');
+
+const passwordChangedText = (message: PasswordChangedMessage): string =>
+  [
+    `To: ${message.to}`,
+    'Subject: Your CEYLORA password was changed',
+    '',
+    `Your CEYLORA password was changed at ${message.changedAt.toISOString()}.`,
+    'If you made this change, you can ignore this email.',
+    'If you did not, use "Forgot password" on the sign-in page at once.',
     '',
   ].join('\n');
 

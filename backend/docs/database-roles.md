@@ -3,17 +3,17 @@
 Two PostgreSQL roles, so that a compromised application cannot rewrite its own
 audit log.
 
-|                                                                      | Owner (`ceylora_owner`)          | Runtime (`ceylora_app`)                |
-| -------------------------------------------------------------------- | -------------------------------- | -------------------------------------- |
-| Used by                                                              | Migrations and operator commands | The running application                |
-| Owns tables, triggers, functions                                     | Yes                              | No                                     |
-| `audit_logs`                                                         | Everything                       | `SELECT`, `INSERT`                     |
-| `user_roles`, `admin_sessions`                                       | Everything                       | `SELECT`, `INSERT`                     |
-| `roles`                                                              | Everything                       | `SELECT`                               |
-| `admin_invitation_enrollments`                                       | Everything                       | `SELECT`, `INSERT`, `UPDATE`, `DELETE` |
-| Other tables the application uses                                    | Everything                       | `SELECT`, `INSERT`, `UPDATE`           |
-| `admin_recovery_keys`, `password_reset_tokens`, `_prisma_migrations` | Everything                       | Nothing                                |
-| Create tables, change permissions                                    | Yes                              | No                                     |
+|                                             | Owner (`ceylora_owner`)          | Runtime (`ceylora_app`)                |
+| ------------------------------------------- | -------------------------------- | -------------------------------------- |
+| Used by                                     | Migrations and operator commands | The running application                |
+| Owns tables, triggers, functions            | Yes                              | No                                     |
+| `audit_logs`                                | Everything                       | `SELECT`, `INSERT`                     |
+| `user_roles`, `admin_sessions`              | Everything                       | `SELECT`, `INSERT`                     |
+| `roles`                                     | Everything                       | `SELECT`                               |
+| `admin_invitation_enrollments`              | Everything                       | `SELECT`, `INSERT`, `UPDATE`, `DELETE` |
+| Other tables the application uses           | Everything                       | `SELECT`, `INSERT`, `UPDATE`           |
+| `admin_recovery_keys`, `_prisma_migrations` | Everything                       | Nothing                                |
+| Create tables, change permissions           | Yes                              | No                                     |
 
 The exact permissions are in
 [02-grant-runtime.sql](../database/02-grant-runtime.sql). With

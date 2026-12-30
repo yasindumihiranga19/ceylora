@@ -91,6 +91,14 @@ class Table {
     const row = this.find(args.where);
     return row ? { ...row, ...this.relations(row, args) } : null;
   }
+  /** For the check at the end of a customer login. */
+  async findFirst(args: { where: Where }): Promise<Row | null> {
+    const { accounts, ...where } = args.where;
+    const row = await this.findUnique({ where });
+    const wanted = (accounts as { some: Where }).some;
+    const owned = (row?.accounts ?? []) as Row[];
+    return owned.some((account) => matches(account, wanted)) ? row : null;
+  }
   async findUniqueOrThrow(args: { where: Where }): Promise<Row> {
     const row = await this.findUnique(args);
     if (!row) throw new Error('Not found');
@@ -167,6 +175,11 @@ class InMemoryPrisma {
       this.adminSession,
       this.auditLog,
     ];
+  }
+
+  /** Only used for row locks, which transactions in turn make unnecessary. */
+  $queryRaw(): Promise<unknown[]> {
+    return Promise.resolve([]);
   }
 
   $transaction<T>(run: (tx: this) => Promise<T>): Promise<T> {

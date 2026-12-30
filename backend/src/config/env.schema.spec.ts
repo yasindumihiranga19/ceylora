@@ -28,6 +28,7 @@ describe('envSchema', () => {
       DATABASE_URL,
       EMAIL_VERIFICATION_URL,
       ADMIN_INVITATION_URL: 'http://localhost:5173/admin/accept-invitation',
+      PASSWORD_RESET_URL: 'http://localhost:5173/reset-password',
       JWT_ACCESS_SECRET,
       MFA_ENCRYPTION_KEY,
       MFA_ENCRYPTION_KEYS: [],
@@ -86,6 +87,7 @@ describe('envSchema', () => {
       NODE_ENV: 'production',
       EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
       ADMIN_INVITATION_URL: 'https://ceylora.example/join',
+      PASSWORD_RESET_URL: 'https://ceylora.example/reset',
     };
     const failing = (CORS_ORIGINS: string) =>
       failingFields({ ...production, CORS_ORIGINS });
@@ -199,6 +201,7 @@ describe('envSchema', () => {
         NODE_ENV: 'production',
         EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
         ADMIN_INVITATION_URL: 'https://ceylora.example/admin/join',
+        PASSWORD_RESET_URL: 'https://ceylora.example/reset',
       });
 
       expect(result.success).toBe(true);
@@ -224,8 +227,35 @@ describe('envSchema', () => {
             NODE_ENV: 'production',
             EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
             ADMIN_INVITATION_URL: value,
+            PASSWORD_RESET_URL: 'https://ceylora.example/reset',
           }),
         ).toEqual(['ADMIN_INVITATION_URL']);
+      },
+    );
+  });
+
+  describe('PASSWORD_RESET_URL', () => {
+    it.each(['', 'not a url', 'https://ceylora.example/reset#x'])(
+      'rejects %j',
+      (value) => {
+        expect(
+          failingFields({ ...required, PASSWORD_RESET_URL: value }),
+        ).toContain('PASSWORD_RESET_URL');
+      },
+    );
+
+    it.each([undefined, 'http://ceylora.example/reset'])(
+      'must be set to an https URL in production: %j',
+      (value) => {
+        expect(
+          failingFields({
+            ...required,
+            NODE_ENV: 'production',
+            EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
+            ADMIN_INVITATION_URL: 'https://ceylora.example/join',
+            PASSWORD_RESET_URL: value,
+          }),
+        ).toEqual(['PASSWORD_RESET_URL']);
       },
     );
   });

@@ -9,6 +9,7 @@ import { envSchema } from './config/env.schema.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { AuditLogsModule } from './audit-logs/audit-logs.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { CustomersModule } from './customers/customers.module.js';
 import { AuthorizationModule } from './authorization/authorization.module.js';
 import { StartupChecks } from './startup/startup-checks.js';
 
@@ -24,6 +25,7 @@ import { StartupChecks } from './startup/startup-checks.js';
     AdminAuthModule,
     AdminInvitationsModule,
     AdminAccountsModule,
+    CustomersModule,
     AuditLogsModule,
     AuthorizationModule,
   ],

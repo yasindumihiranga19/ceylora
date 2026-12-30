@@ -26,6 +26,8 @@ const sent: AdminInvitationMessage[] = [];
 const capturingMailer: Mailer = {
   delivers: true,
   sendEmailVerification: () => Promise.resolve(),
+  sendPasswordReset: () => Promise.resolve(),
+  sendPasswordChanged: () => Promise.resolve(),
   sendAdminInvitation: (message) => {
     sent.push(message);
     return Promise.resolve();

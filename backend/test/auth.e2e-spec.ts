@@ -23,6 +23,8 @@ const sentEmails: EmailVerificationMessage[] = [];
 const capturingMailer: Mailer = {
   delivers: true,
   sendAdminInvitation: () => Promise.resolve(),
+  sendPasswordReset: () => Promise.resolve(),
+  sendPasswordChanged: () => Promise.resolve(),
   sendEmailVerification: (message) => {
     sentEmails.push(message);
     return Promise.resolve();

@@ -43,6 +43,7 @@ GRANT SELECT, INSERT, UPDATE ON
   auth_accounts,
   sessions,
   email_verification_tokens,
+  password_reset_tokens,
   admin_mfa,
   mfa_recovery_codes,
   admin_login_challenges,

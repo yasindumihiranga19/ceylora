@@ -56,6 +56,8 @@ class FakeMailer extends Mailer {
   error?: Error;
   invitations: AdminInvitationMessage[] = [];
   sendEmailVerification = () => Promise.resolve();
+  sendPasswordReset = () => Promise.resolve();
+  sendPasswordChanged = () => Promise.resolve();
   sendAdminInvitation = (message: AdminInvitationMessage) => {
     if (this.error) return Promise.reject(this.error);
     this.invitations.push(message);

@@ -9,8 +9,7 @@ someone to confirm it on the real environment.
       application refuses to start. Implement `Mailer` and bind it in `MailModule`.
       `delivers` must be `true`, each method must reject when the provider does not
       accept the email, and neither links nor tokens may be logged.
-- [ ] **Password reset.** Not implemented: a customer who forgets a password, or
-      whose address someone else registered first, has no way back in.
+      Customers also need it to reset a forgotten password.
 - [ ] **Shared rate-limit storage**, if more than one instance runs. Limits are
       counted in each process's memory.
 
@@ -19,7 +18,8 @@ someone to confirm it on the real environment.
 - [ ] `NODE_ENV=production`. It has no default.
 - [ ] `JWT_ACCESS_SECRET` and `MFA_ENCRYPTION_KEY` are newly generated for
       production, as `.env.example` shows, and come from a secret manager.
-- [ ] `EMAIL_VERIFICATION_URL`, `ADMIN_INVITATION_URL` and `CORS_ORIGINS` use HTTPS.
+- [ ] `EMAIL_VERIFICATION_URL`, `ADMIN_INVITATION_URL`, `PASSWORD_RESET_URL` and
+      `CORS_ORIGINS` use HTTPS.
 - [ ] `TRUST_PROXY` lists the reverse proxies (below).
 - [ ] The server's clock is synchronized. Authenticator codes allow about 30 seconds
       of difference.
@@ -112,7 +112,7 @@ the setup, the minimum permissions and what each command needs.
       `Audit record lost`, every audit record whose action starts with
       `SENIOR_ADMIN_`, and any increase in 5xx answers.
 - [ ] `npm run audit:purge` follows [the retention policy](audit-logging.md#retention).
-      Expired sessions, challenges and invitations are not cleaned up yet.
+      Expired sessions, challenges, invitations and reset tokens are not cleaned up yet.
 
 ## Rollback and disaster recovery
 

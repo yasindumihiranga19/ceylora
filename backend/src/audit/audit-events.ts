@@ -96,6 +96,51 @@ export const AUDIT_EVENTS = {
       operation: z.enum(['ACTIVATE', 'DEACTIVATE', 'REVOKE_SESSIONS']),
     }),
   },
+  CUSTOMER_ACCOUNT_ACTIVATED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: none,
+  },
+  CUSTOMER_ACCOUNT_DEACTIVATED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: z.strictObject({ sessionsRevoked: count }),
+  },
+  /** An admin opened a customer's details, with their contact details. */
+  CUSTOMER_DETAILS_VIEWED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: none,
+  },
+  CUSTOMER_SESSIONS_REVOKED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: z.strictObject({ sessionsRevoked: count }),
+  },
+  /** By the signed-in customer, who proved the current password. */
+  CUSTOMER_PASSWORD_CHANGED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: z.strictObject({ sessionsRevoked: count }),
+  },
+  /** A wrong current password: perhaps a stolen session. */
+  CUSTOMER_PASSWORD_CHANGE_DENIED: {
+    target: 'USER',
+    result: 'DENIED',
+    metadata: none,
+  },
+  /** A link was issued. Anyone can ask for one, so there is no actor. */
+  CUSTOMER_PASSWORD_RESET_REQUESTED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: none,
+  },
+  /** With an emailed link, not signed in: no actor. */
+  CUSTOMER_PASSWORD_RESET: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: z.strictObject({ sessionsRevoked: count }),
+  },
   /** The first senior admin, created from the command line: no actor. */
   SENIOR_ADMIN_BOOTSTRAPPED: {
     target: 'USER',

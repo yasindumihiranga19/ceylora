@@ -16,6 +16,7 @@ import {
 import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import { EmailVerificationService } from './email-verification.service.js';
+import { lockUser } from './lock-user.js';
 import { hashPassword } from './password.js';
 import {
   type IssuedRefreshToken,
@@ -127,9 +128,8 @@ export class AuthService {
         break;
     }
 
+    const refresh = await this.startSession(user, metadata);
     await this.upgradeHashIfNeeded(user.account, dto.password);
-
-    const refresh = await this.sessions.create(user.id, metadata);
     const access = await this.tokens.signAccessToken({
       sub: user.id,
       sid: refresh.sessionId,
@@ -150,6 +150,44 @@ export class AuthService {
       },
       refresh,
     };
+  }
+
+  /**
+   * Starts a session unless the password was changed or the account disabled
+   * while this login was running: that revoked every session, and this one
+   * would have escaped it.
+   */
+  private async startSession(
+    { id, account }: { id: string; account: PasswordAccount },
+    metadata: SessionMetadata,
+  ): Promise<IssuedRefreshToken> {
+    return this.prisma.$transaction(async (tx) => {
+      await lockUser(tx, id);
+      if (!(await this.isStillValid(tx, id, account))) {
+        throw new UnauthorizedException(INVALID_CREDENTIALS);
+      }
+      return this.sessions.create(id, metadata, new Date(), tx);
+    });
+  }
+
+  /**
+   * Whether the account is active and still has the password that was
+   * checked. Only reliable while the caller holds the user's lock.
+   */
+  async isStillValid(
+    tx: Pick<Prisma.TransactionClient, 'user'>,
+    userId: string,
+    { id, passwordHash }: PasswordAccount,
+  ): Promise<boolean> {
+    const user = await tx.user.findFirst({
+      where: {
+        id: userId,
+        isActive: true,
+        accounts: { some: { id, passwordHash } },
+      },
+      select: { id: true },
+    });
+    return user !== null;
   }
 
   /**
@@ -235,8 +273,9 @@ export class AuthService {
   ): Promise<void> {
     if (!needsRehash(passwordHash)) return;
     try {
-      await this.prisma.authAccount.update({
-        where: { id: accountId },
+      // Only if unchanged: a password set in the meantime must not be undone.
+      await this.prisma.authAccount.updateMany({
+        where: { id: accountId, passwordHash },
         data: { passwordHash: await hashPassword(password) },
       });
     } catch {

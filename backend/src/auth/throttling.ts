@@ -46,6 +46,22 @@ export const REFRESH_THROTTLE = { default: { ttl: MINUTE_MS, limit: 20 } };
 export const RESEND_VERIFICATION_THROTTLE = {
   default: { ttl: MINUTE_MS, limit: 3 },
 };
+/** On top of the per-account limits, limits probing many emails. */
+export const FORGOT_PASSWORD_THROTTLE = {
+  default: { ttl: MINUTE_MS, limit: 3 },
+};
+/** Tokens are 256-bit; this limits password hashing. */
+export const RESET_PASSWORD_THROTTLE = {
+  default: { ttl: MINUTE_MS, limit: 5 },
+};
+/** As strict as login: a stolen session could guess the password here. */
+export const CHANGE_PASSWORD_THROTTLE = {
+  default: { ttl: MINUTE_MS, limit: 5 },
+};
+export const PROFILE_READ_THROTTLE = { default: { ttl: MINUTE_MS, limit: 60 } };
+export const PROFILE_WRITE_THROTTLE = {
+  default: { ttl: MINUTE_MS, limit: 20 },
+};
 /** Per IP; wrong codes are also limited per account (MAX_FAILED_ATTEMPTS). */
 export const MFA_THROTTLE = { default: { ttl: MINUTE_MS, limit: 10 } };
 /** Each request sends an email. */

@@ -45,6 +45,11 @@ BEGIN
       FROM unnest(ARRAY['SELECT', 'INSERT']) AS action
       WHERE NOT has_table_privilege('audit_logs', action)
     UNION ALL
+    -- Without these, no reset email is sent although the request succeeds.
+    SELECT 'the role cannot ' || action || ' password reset tokens'
+      FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) AS action
+      WHERE NOT has_table_privilege('password_reset_tokens', action)
+    UNION ALL
     SELECT 'the role can change ' || name
       FROM unnest(ARRAY['roles', 'user_roles', '_prisma_migrations']) AS name
       WHERE has_table_privilege(name, 'UPDATE') OR has_table_privilege(name, 'DELETE')

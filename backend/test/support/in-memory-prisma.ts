@@ -69,6 +69,12 @@ const MODELS: Record<string, Model> = {
     defaults: id,
     relations: { user: ofUser },
   },
+  passwordResetToken: {
+    key: ['id'],
+    unique: [{ fields: ['tokenHash'] }],
+    defaults: id,
+    relations: { user: ofUser },
+  },
   adminInvitation: {
     key: ['id'],
     unique: [
@@ -124,6 +130,11 @@ export class InMemoryPrisma {
     return result;
   }
 
+  /** Only used for row locks, which transactions in turn make unnecessary. */
+  $queryRaw(): Promise<unknown[]> {
+    return Promise.resolve([]);
+  }
+
   /** Adds a row directly, applying defaults and unique indexes. */
   insert(name: string, data: Row): Row {
     const row = { ...MODELS[name].defaults?.(), ...data };
@@ -145,6 +156,9 @@ export class InMemoryPrisma {
       if (field === 'OR') {
         return (wanted as Row[]).some((w) => this.matches(name, row, w));
       }
+      if (field === 'AND') {
+        return (wanted as Row[]).every((w) => this.matches(name, row, w));
+      }
       const relation = MODELS[name].relations?.[field];
       if (relation) {
         const condition = (relation.many ? wanted.some : wanted) as Row;
@@ -158,8 +172,14 @@ export class InMemoryPrisma {
         if (raw === undefined) return true;
         const operand = comparable(raw) as any;
         if (operator === 'not') return value !== operand;
+        if (operator === 'mode') return true;
         if (value === null) return false;
         if (operator === 'in') return (raw as unknown[]).includes(value);
+        // Always case-insensitive, with escaped LIKE wildcards.
+        if (operator === 'contains') {
+          const text = String(raw).replace(/\\(.)/g, '$1');
+          return String(value).toLowerCase().includes(text.toLowerCase());
+        }
         if (operator === 'lt') return value < operand;
         if (operator === 'lte') return value <= operand;
         if (operator === 'gt') return value > operand;

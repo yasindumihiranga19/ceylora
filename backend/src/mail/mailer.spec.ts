@@ -81,6 +81,39 @@ describe('createMailer', () => {
       expect(String(log.mock.calls)).not.toContain('secret-token');
     });
 
+    it('treats password reset links the same way', async () => {
+      const reset = {
+        to: 'nimal@ceylora.example',
+        firstName: 'Nimal',
+        resetUrl: 'http://localhost:5173/reset-password#token=secret-token',
+        expiresAt: new Date('2026-12-31T10:00:00.000Z'),
+      };
+      await new LoggingMailer(false, outbox).sendPasswordReset(reset);
+      expect(await readdir(outbox)).toEqual([]);
+
+      await new LoggingMailer(true, outbox).sendPasswordReset(reset);
+      const [file] = await readdir(outbox);
+      const text = await readFile(join(outbox, file), 'utf8');
+      expect(file).toMatch(/^password-reset-/);
+      expect(text).toContain(reset.resetUrl);
+      expect(text).toContain('2026-12-31T10:00:00.000Z');
+      expect(String(log.mock.calls)).not.toContain('secret-token');
+    });
+
+    it('saves a password notice with no link in it', async () => {
+      await new LoggingMailer(true, outbox).sendPasswordChanged({
+        to: 'nimal@ceylora.example',
+        changedAt: new Date('2026-12-31T10:00:00.000Z'),
+      });
+
+      const [file] = await readdir(outbox);
+      const text = await readFile(join(outbox, file), 'utf8');
+      expect(file).toMatch(/^password-notice-/);
+      expect(text).toContain('2026-12-31T10:00:00.000Z');
+      expect(text).toContain('Forgot password');
+      expect(text).not.toMatch(/https?:|token/);
+    });
+
     it('fails if the email cannot be saved', async () => {
       const mailer = new LoggingMailer(true, join(outbox, 'bad\0path'));
 

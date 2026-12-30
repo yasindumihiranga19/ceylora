@@ -31,6 +31,17 @@ export const optionalText = (label: string, max: number) =>
     .transform((value) => value || undefined);
 
 /**
+ * For updating optional text: left out means unchanged, while null or an
+ * empty value removes it.
+ */
+export const clearableText = (label: string, max: number) =>
+  singleLine(label)
+    .max(max, { error: `${label} must be at most ${max} characters` })
+    .nullable()
+    .optional()
+    .transform((value) => (value === '' ? null : value));
+
+/**
  * Email: trimmed and lowercased before validation, matching the database
  * CHECK (email = lower(btrim(email))). Shared so every form normalizes alike.
  */

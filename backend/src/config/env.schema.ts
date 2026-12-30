@@ -75,6 +75,13 @@ export const envSchema = z
       .refine(isTokenPageUrl, {
         error: 'must be an http(s) URL without a #fragment',
       }),
+    // Frontend page where a customer chooses a new password. Same rules.
+    PASSWORD_RESET_URL: z
+      .string()
+      .default('http://localhost:5173/reset-password')
+      .refine(isTokenPageUrl, {
+        error: 'must be an http(s) URL without a #fragment',
+      }),
     // HS256 signing key for access tokens. Generate with:
     // node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
     JWT_ACCESS_SECRET: z
@@ -142,6 +149,7 @@ export const envSchema = z
     for (const field of [
       'EMAIL_VERIFICATION_URL',
       'ADMIN_INVITATION_URL',
+      'PASSWORD_RESET_URL',
     ] as const) {
       if (
         env.NODE_ENV === 'production' &&

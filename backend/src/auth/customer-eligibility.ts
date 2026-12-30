@@ -8,6 +8,11 @@ export const eligibilitySelect = {
   roles: { select: { role: { select: { name: true } } } },
 } as const satisfies Prisma.UserSelect;
 
+/** Matches customers only, never admins. */
+export const isCustomer = {
+  roles: { some: { role: { name: RoleName.CUSTOMER } } },
+} satisfies Prisma.UserWhereInput;
+
 export type EligibilityCandidate = Prisma.UserGetPayload<{
   select: typeof eligibilitySelect;
 }>;
