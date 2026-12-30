@@ -33,3 +33,29 @@ export const emailField = () =>
         .email({ error: 'Email must be a valid email address' })
         .max(255, { error: 'Email must be at most 255 characters' }),
     );
+
+export const firstNameField = () =>
+  requiredString('First name')
+    .trim()
+    .min(1, { error: 'First name is required' })
+    .max(100, { error: 'First name must be at most 100 characters' });
+
+export const lastNameField = () => optionalText('Last name', 100);
+
+/** For choosing a password. Never trimmed: spaces are part of the password. */
+export const newPasswordField = () =>
+  requiredString('Password')
+    .min(8, { error: 'Password must be at least 8 characters' })
+    .max(PASSWORD_MAX, {
+      error: `Password must be at most ${PASSWORD_MAX} characters`,
+    })
+    .regex(/\p{Lu}/u, {
+      error: 'Password must contain at least one uppercase letter',
+    })
+    .regex(/\p{Ll}/u, {
+      error: 'Password must contain at least one lowercase letter',
+    })
+    .regex(/\p{Nd}/u, { error: 'Password must contain at least one digit' })
+    .regex(/[^\p{L}\p{N}\s]/u, {
+      error: 'Password must contain at least one special character',
+    });

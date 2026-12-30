@@ -53,8 +53,7 @@ export class MfaService {
    * until activation; an active secret is never replaced.
    */
   async beginEnrollment(userId: string, email: string): Promise<MfaSetup> {
-    const secret = generateTotpSecret();
-    const secretEncrypted = this.cipher.encrypt(secret, userId);
+    const { secretEncrypted, setup } = await this.createSecret(userId, email);
 
     const created = await this.prisma.adminMfa.createMany({
       data: [{ userId, secretEncrypted }],
@@ -67,12 +66,23 @@ export class MfaService {
       });
       if (replaced.count === 0) throw mfaAlreadyEnrolled();
     }
+    return setup;
+  }
 
+  /** A fresh secret, encrypted for this user id only, and how to display it. */
+  async createSecret(
+    userId: string,
+    email: string,
+  ): Promise<{ secretEncrypted: string; setup: MfaSetup }> {
+    const secret = generateTotpSecret();
     const otpauthUri = buildOtpauthUri(secret, email);
     return {
-      qrCodeDataUrl: await toDataURL(otpauthUri),
-      otpauthUri,
-      manualEntryKey: groupByFour(encodeBase32(secret), ' '),
+      secretEncrypted: this.cipher.encrypt(secret, userId),
+      setup: {
+        qrCodeDataUrl: await toDataURL(otpauthUri),
+        otpauthUri,
+        manualEntryKey: groupByFour(encodeBase32(secret), ' '),
+      },
     };
   }
 

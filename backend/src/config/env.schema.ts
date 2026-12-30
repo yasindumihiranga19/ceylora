@@ -12,7 +12,7 @@ const isPostgresUrl = (value: string): boolean =>
   ['postgres:', 'postgresql:'].includes(new URL(value).protocol);
 
 /** An http(s) page URL with no fragment: the token is appended as #token=. */
-const isVerificationPageUrl = (value: string): boolean => {
+const isTokenPageUrl = (value: string): boolean => {
   if (!URL.canParse(value)) return false;
   const url = new URL(value);
   return ['http:', 'https:'].includes(url.protocol) && url.hash === '';
@@ -34,9 +34,17 @@ export const envSchema = z
       error: 'must be a postgresql:// connection URL',
     }),
     // Frontend page that completes verification, e.g. http://localhost:5173/verify-email
-    EMAIL_VERIFICATION_URL: z.string().refine(isVerificationPageUrl, {
+    EMAIL_VERIFICATION_URL: z.string().refine(isTokenPageUrl, {
       error: 'must be an http(s) URL without a #fragment',
     }),
+    // Frontend page where an invited admin sets up their account. The default
+    // is for local development only: production refuses it (not https).
+    ADMIN_INVITATION_URL: z
+      .string()
+      .default('http://localhost:5173/admin/accept-invitation')
+      .refine(isTokenPageUrl, {
+        error: 'must be an http(s) URL without a #fragment',
+      }),
     // HS256 signing key for access tokens. Generate with:
     // node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
     JWT_ACCESS_SECRET: z
@@ -76,17 +84,22 @@ export const envSchema = z
       ),
   })
   .superRefine((env, ctx) => {
-    // Verification links carry a secret, so production must use HTTPS.
-    if (
-      env.NODE_ENV === 'production' &&
-      URL.canParse(env.EMAIL_VERIFICATION_URL) &&
-      new URL(env.EMAIL_VERIFICATION_URL).protocol !== 'https:'
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['EMAIL_VERIFICATION_URL'],
-        message: 'must use https:// in production',
-      });
+    // These links carry a secret, so production must use HTTPS.
+    for (const field of [
+      'EMAIL_VERIFICATION_URL',
+      'ADMIN_INVITATION_URL',
+    ] as const) {
+      if (
+        env.NODE_ENV === 'production' &&
+        URL.canParse(env[field]) &&
+        new URL(env[field]).protocol !== 'https:'
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [field],
+          message: 'must use https:// in production',
+        });
+      }
     }
   });
 

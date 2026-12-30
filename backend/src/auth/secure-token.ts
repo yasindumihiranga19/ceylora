@@ -17,3 +17,13 @@ export const generateSecureToken = (): string =>
  */
 export const hashSecureToken = (token: string): string =>
   createHash('sha256').update(token).digest('hex');
+
+/**
+ * A frontend link carrying a token in its fragment, which never reaches
+ * servers, proxies or Referer headers.
+ */
+export const buildTokenUrl = (pageUrl: string, token: string): string => {
+  const url = new URL(pageUrl);
+  url.hash = `token=${token}`;
+  return url.toString();
+};

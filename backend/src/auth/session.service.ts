@@ -208,4 +208,20 @@ export class SessionService {
     });
     return count === 1;
   }
+
+  /**
+   * Revokes every live session of a user, for good. Returns how many. Access
+   * tokens stop working too: each request checks its session.
+   */
+  async revokeAll(
+    userId: string,
+    now = new Date(),
+    client: Pick<Prisma.TransactionClient, 'session'> = this.prisma,
+  ): Promise<number> {
+    const { count } = await client.session.updateMany({
+      where: { userId, revokedAt: null, expiresAt: { gt: now } },
+      data: { revokedAt: now },
+    });
+    return count;
+  }
 }

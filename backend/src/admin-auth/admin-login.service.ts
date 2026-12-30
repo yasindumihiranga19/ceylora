@@ -2,8 +2,10 @@ import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import {
   adminEligibility,
   type AdminEligibility,
+  type AdminRole,
 } from '../auth/admin-eligibility.js';
 import {
+  type AuthenticatedUser,
   type AuthResult,
   AuthService,
   emailNotVerified,
@@ -14,6 +16,7 @@ import { eligibilitySelect } from '../auth/customer-eligibility.js';
 import type { LoginDto } from '../auth/dto/login.dto.js';
 import { generateSecureToken, hashSecureToken } from '../auth/secure-token.js';
 import {
+  type IssuedRefreshToken,
   type SessionMetadata,
   SessionService,
 } from '../auth/session.service.js';
@@ -230,36 +233,64 @@ export class AdminLoginService {
       if (count !== 1) throw invalidChallenge();
 
       const proof = await prove(tx);
-      const refresh = await this.sessions.create(user.id, metadata, now, tx);
-      await tx.adminSession.create({
-        data: { sessionId: refresh.sessionId, mfaMethod, mfaVerifiedAt: now },
-        select: { sessionId: true },
-      });
+      const refresh = await this.openSession(
+        tx,
+        user.id,
+        mfaMethod,
+        metadata,
+        now,
+      );
       return { proof, refresh };
-    });
-
-    const access = await this.tokens.signAccessToken({
-      sub: user.id,
-      sid: refresh.sessionId,
-      role: admin.role,
-      mfa: true,
     });
     return {
       proof,
-      login: {
-        body: {
-          ...access,
-          tokenType: 'Bearer',
-          user: {
-            id: user.id,
-            firstName: user.firstName,
-            lastName: user.lastName,
-            email: user.email,
-            role: admin.role,
-          },
+      login: await this.buildLogin({ ...user, role: admin.role }, refresh),
+    };
+  }
+
+  /**
+   * Starts an MFA session. Only for a transaction that has just accepted this
+   * user's MFA proof.
+   */
+  async openSession(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    mfaMethod: MfaMethod,
+    metadata: SessionMetadata,
+    now: Date,
+  ): Promise<IssuedRefreshToken> {
+    const refresh = await this.sessions.create(userId, metadata, now, tx);
+    await tx.adminSession.create({
+      data: { sessionId: refresh.sessionId, mfaMethod, mfaVerifiedAt: now },
+      select: { sessionId: true },
+    });
+    return refresh;
+  }
+
+  /** The login response for a session from openSession, once committed. */
+  async buildLogin(
+    user: AuthenticatedUser & { role: AdminRole },
+    refresh: IssuedRefreshToken,
+  ): Promise<AuthResult<LoginResponse>> {
+    const access = await this.tokens.signAccessToken({
+      sub: user.id,
+      sid: refresh.sessionId,
+      role: user.role,
+      mfa: true,
+    });
+    return {
+      body: {
+        ...access,
+        tokenType: 'Bearer',
+        user: {
+          id: user.id,
+          firstName: user.firstName,
+          lastName: user.lastName,
+          email: user.email,
+          role: user.role,
         },
-        refresh,
       },
+      refresh,
     };
   }
 }

@@ -4,7 +4,11 @@ import type { Env } from '../config/env.schema.js';
 import { AuthProvider, type Prisma } from '../generated/prisma/client.js';
 import { Mailer } from '../mail/mailer.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { generateSecureToken, hashSecureToken } from './secure-token.js';
+import {
+  buildTokenUrl,
+  generateSecureToken,
+  hashSecureToken,
+} from './secure-token.js';
 
 export const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const RESEND_COOLDOWN_MS = 60 * 1000;
@@ -70,7 +74,7 @@ export class EmailVerificationService {
       await this.mailer.sendEmailVerification({
         to: recipient.email,
         firstName: recipient.firstName,
-        verificationUrl: this.buildVerificationUrl(token),
+        verificationUrl: buildTokenUrl(this.verificationPageUrl, token),
       });
     } catch (error) {
       // Neither the token nor the link is logged.
@@ -177,12 +181,5 @@ export class EmailVerificationService {
     if (token) {
       await this.sendVerificationEmail(user, token);
     }
-  }
-
-  private buildVerificationUrl(token: string): string {
-    const url = new URL(this.verificationPageUrl);
-    // A fragment never reaches servers, proxies or Referer headers.
-    url.hash = `token=${token}`;
-    return url.toString();
   }
 }

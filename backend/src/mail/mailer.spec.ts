@@ -1,4 +1,7 @@
 import { Logger } from '@nestjs/common';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createMailer, LoggingMailer } from './mailer.js';
 
 const message = {
@@ -45,5 +48,47 @@ describe('createMailer', () => {
       .join('\n');
     expect(logged).toContain(message.to);
     expect(logged).not.toContain('#token=');
+  });
+
+  describe('admin invitations', () => {
+    const invitation = {
+      to: 'nimal@ceylora.example',
+      acceptanceUrl: 'http://localhost:5173/admin/join#token=secret-token',
+      expiresAt: new Date('2026-12-31T10:00:00.000Z'),
+    };
+    let outbox: string;
+
+    beforeEach(async () => {
+      outbox = await mkdtemp(join(tmpdir(), 'ceylora-mail-'));
+    });
+    afterEach(() => rm(outbox, { recursive: true }));
+
+    it('saves the email to a file in development and never logs the link', async () => {
+      await new LoggingMailer(true, outbox).sendAdminInvitation(invitation);
+
+      const [file] = await readdir(outbox);
+      const text = await readFile(join(outbox, file), 'utf8');
+      expect(text).toContain(invitation.acceptanceUrl);
+      expect(text).toContain('2026-12-31T10:00:00.000Z');
+      expect(String(log.mock.calls)).toContain(file);
+      expect(String(log.mock.calls)).not.toContain('secret-token');
+    });
+
+    it('neither saves nor logs the link outside development', async () => {
+      await new LoggingMailer(false, outbox).sendAdminInvitation(invitation);
+
+      expect(await readdir(outbox)).toEqual([]);
+      expect(String(log.mock.calls)).not.toContain('secret-token');
+    });
+
+    it('fails if the email cannot be saved', async () => {
+      const mailer = new LoggingMailer(true, join(outbox, 'bad\0path'));
+
+      await expect(mailer.sendAdminInvitation(invitation)).rejects.toThrow();
+    });
+
+    it('is marked as not delivering', () => {
+      expect(createMailer('development').delivers).toBe(false);
+    });
   });
 });

@@ -21,6 +21,8 @@ const ADMIN_ROLES = ['SENIOR_SUPER_ADMIN', 'JUNIOR_SUPER_ADMIN'] as const;
 /** Captures verification emails instead of sending them. */
 const sentEmails: EmailVerificationMessage[] = [];
 const capturingMailer: Mailer = {
+  delivers: true,
+  sendAdminInvitation: () => Promise.resolve(),
   sendEmailVerification: (message) => {
     sentEmails.push(message);
     return Promise.resolve();

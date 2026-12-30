@@ -11,10 +11,8 @@ import {
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
-import type { AuthResult, LoginResponse } from '../auth/auth.service.js';
+import type { LoginResponse } from '../auth/auth.service.js';
 import { loginSchema, type LoginDto } from '../auth/dto/login.dto.js';
-import { setRefreshCookie } from '../auth/refresh-cookie.js';
-import type { SessionMetadata } from '../auth/session.service.js';
 import { LOGIN_THROTTLE, MFA_THROTTLE } from '../auth/throttling.js';
 import { Public, Roles } from '../authorization/access.decorators.js';
 import type { AuthenticatedRequest } from '../authorization/request-user.js';
@@ -34,6 +32,7 @@ import {
   type RegenerateCodesDto,
   regenerateCodesSchema,
 } from './dto/mfa.dto.js';
+import { metadataOf, respondWithSession } from './http-session.js';
 import { type MfaSetup, MfaService } from './mfa.service.js';
 
 export interface RecoveryCodesResponse {
@@ -84,7 +83,7 @@ export class AdminAuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<ActivationResponse> {
-    return respond(
+    return respondWithSession(
       res,
       await this.adminLogin.activate(
         dto.challengeToken,
@@ -104,7 +103,7 @@ export class AdminAuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<LoginResponse> {
-    return respond(
+    return respondWithSession(
       res,
       await this.adminLogin.verify(
         dto.challengeToken,
@@ -124,7 +123,7 @@ export class AdminAuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<RecoveryLoginResponse> {
-    return respond(
+    return respondWithSession(
       res,
       await this.adminLogin.recover(
         dto.challengeToken,
@@ -151,18 +150,4 @@ export class AdminAuthController {
       ),
     };
   }
-}
-
-const metadataOf = (req: Request): SessionMetadata => ({
-  userAgent: req.get('user-agent'),
-  ipAddress: req.ip,
-});
-
-/** The refresh token goes in the cookie only, never in the body. */
-function respond<TBody>(
-  res: Response,
-  { body, refresh }: AuthResult<TBody>,
-): TBody {
-  setRefreshCookie(res, refresh.token, refresh.expiresAt);
-  return body;
 }

@@ -6,7 +6,7 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
-import { argon2id, hash, needsRehash, verify } from 'argon2';
+import { needsRehash, verify } from 'argon2';
 import { AuthProvider, Prisma, RoleName } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
@@ -16,6 +16,7 @@ import {
 import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import { EmailVerificationService } from './email-verification.service.js';
+import { hashPassword } from './password.js';
 import {
   type IssuedRefreshToken,
   type SessionMetadata,
@@ -210,7 +211,7 @@ export class AuthService {
   }
 
   private getDummyHash(): Promise<string> {
-    this.dummyHash ??= hash('ceylora-timing-equalizer', { type: argon2id });
+    this.dummyHash ??= hashPassword('ceylora-timing-equalizer');
     return this.dummyHash;
   }
 
@@ -236,7 +237,7 @@ export class AuthService {
     try {
       await this.prisma.authAccount.update({
         where: { id: accountId },
-        data: { passwordHash: await hash(password, { type: argon2id }) },
+        data: { passwordHash: await hashPassword(password) },
       });
     } catch {
       // Best effort: the login itself already succeeded.
@@ -253,7 +254,7 @@ export class AuthService {
    */
   async register(dto: RegisterDto): Promise<RegisteredUser> {
     // Hashed before the transaction so the slow hash never holds it open.
-    const passwordHash = await hash(dto.password, { type: argon2id });
+    const passwordHash = await hashPassword(dto.password);
 
     const { user, verificationToken } = await this.createCustomer(
       dto,

@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { AdminAccountsModule } from './admin-accounts/admin-accounts.module.js';
 import { AdminAuthModule } from './admin-auth/admin-auth.module.js';
+import { AdminInvitationsModule } from './admin-invitations/admin-invitations.module.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { envSchema } from './config/env.schema.js';
@@ -18,6 +20,8 @@ import { AuthorizationModule } from './authorization/authorization.module.js';
     PrismaModule,
     AuthModule,
     AdminAuthModule,
+    AdminInvitationsModule,
+    AdminAccountsModule,
     AuthorizationModule,
   ],
   controllers: [AppController],

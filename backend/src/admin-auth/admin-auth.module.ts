@@ -9,5 +9,6 @@ import { MfaService } from './mfa.service.js';
   imports: [AuthModule],
   providers: [AdminLoginService, MfaService, MfaSecretCipher],
   controllers: [AdminAuthController],
+  exports: [AdminLoginService, MfaService],
 })
 export class AdminAuthModule {}

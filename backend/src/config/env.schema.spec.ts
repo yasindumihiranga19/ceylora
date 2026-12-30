@@ -26,6 +26,7 @@ describe('envSchema', () => {
       PORT: 3000,
       DATABASE_URL,
       EMAIL_VERIFICATION_URL,
+      ADMIN_INVITATION_URL: 'http://localhost:5173/admin/accept-invitation',
       JWT_ACCESS_SECRET,
       MFA_ENCRYPTION_KEY,
       JWT_ACCESS_TTL_SECONDS: 900,
@@ -111,10 +112,36 @@ describe('envSchema', () => {
         ...required,
         NODE_ENV: 'production',
         EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
+        ADMIN_INVITATION_URL: 'https://ceylora.example/admin/join',
       });
 
       expect(result.success).toBe(true);
     });
+  });
+
+  describe('ADMIN_INVITATION_URL', () => {
+    it.each(['', 'not a url', 'https://ceylora.example/join#x'])(
+      'rejects %j',
+      (value) => {
+        expect(
+          failingFields({ ...required, ADMIN_INVITATION_URL: value }),
+        ).toContain('ADMIN_INVITATION_URL');
+      },
+    );
+
+    it.each([undefined, 'http://ceylora.example/join'])(
+      'must be set to an https URL in production: %j',
+      (value) => {
+        expect(
+          failingFields({
+            ...required,
+            NODE_ENV: 'production',
+            EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
+            ADMIN_INVITATION_URL: value,
+          }),
+        ).toEqual(['ADMIN_INVITATION_URL']);
+      },
+    );
   });
 
   describe('JWT settings', () => {
