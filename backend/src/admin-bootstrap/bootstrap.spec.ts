@@ -9,14 +9,15 @@ import { MfaSecretCipher } from '../admin-auth/mfa-secret-cipher.js';
 import { MfaService } from '../admin-auth/mfa.service.js';
 import { totpCode, totpStepAt } from '../admin-auth/totp.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import { AuditService } from '../audit/audit.service.js';
+import { confirmDatabase, databaseTarget } from '../cli/command.js';
 import {
-  confirmDatabase,
-  createFirstSeniorAdmin,
-  databaseTarget,
-  MAX_CODE_ATTEMPTS,
-} from './bootstrap.flow.js';
+  CancelledError,
+  NodeTerminal,
+  type Terminal,
+} from '../cli/terminal.js';
+import { createFirstSeniorAdmin, MAX_CODE_ATTEMPTS } from './bootstrap.flow.js';
 import { BootstrapService } from './bootstrap.service.js';
-import { CancelledError, NodeTerminal, type Terminal } from './terminal.js';
 
 const PASSWORD = 'Cinnamon#2026';
 const EMAIL = 'asha@ceylora.example';
@@ -115,7 +116,12 @@ describe('First Senior Admin command', () => {
         MFA_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
       }) as ConstructorParameters<typeof MfaSecretCipher>[0],
     );
-    service = new BootstrapService(client, new MfaService(client, cipher));
+    const audit = new AuditService(client);
+    service = new BootstrapService(
+      client,
+      new MfaService(client, cipher, audit),
+      audit,
+    );
   });
   afterEach(() => vi.useRealTimers());
 
@@ -141,6 +147,7 @@ describe('First Senior Admin command', () => {
       'authAccount',
       'adminMfa',
       'mfaRecoveryCode',
+      'auditLog',
     ]) {
       expect(prisma.rows[table]).toEqual([]);
     }
@@ -327,12 +334,27 @@ describe('First Senior Admin command', () => {
     expectNothingStored();
   });
 
-  it('rolls back if storing any part fails', async () => {
-    prisma.failNextWrite = 'mfaRecoveryCode';
+  it('records the creation without an actor, and MFA by the new admin', async () => {
+    await run();
 
-    expect((await run()).error?.message).toBe('Simulated database failure');
-    expectNothingStored();
+    const { id } = prisma.rows.user[0];
+    expect(
+      prisma.rows.auditLog.map((r) => [r.action, r.actorUserId, r.targetId]),
+    ).toEqual([
+      ['SENIOR_ADMIN_BOOTSTRAPPED', null, id],
+      ['ADMIN_MFA_ACTIVATED', id, id],
+    ]);
   });
+
+  it.each(['mfaRecoveryCode', 'auditLog'])(
+    'rolls back if storing %s fails',
+    async (table) => {
+      prisma.failNextWrite = table;
+
+      expect((await run()).error?.message).toBe('Simulated database failure');
+      expectNothingStored();
+    },
+  );
 
   describe('confirming the database', () => {
     const url =
@@ -341,7 +363,7 @@ describe('First Senior Admin command', () => {
     it('shows where it points, without credentials', async () => {
       const terminal = new ScriptedTerminal({ 'Type the': 'ceylora_x' });
 
-      await confirmDatabase(terminal, databaseTarget(url));
+      await confirmDatabase(terminal, 'Title', databaseTarget(url));
 
       expect(terminal.output).toContain('ceylora_x');
       expect(terminal.output).toContain('db.example:5433');
@@ -356,7 +378,7 @@ describe('First Senior Admin command', () => {
       const terminal = new ScriptedTerminal({ 'Type the': typed });
 
       await expect(
-        confirmDatabase(terminal, databaseTarget(url)),
+        confirmDatabase(terminal, 'Title', databaseTarget(url)),
       ).rejects.toThrow('does not match');
     });
   });

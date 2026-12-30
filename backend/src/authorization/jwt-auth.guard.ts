@@ -6,7 +6,8 @@ import {
 import type { AuthenticatedRequest } from './request-user.js';
 import { resolveAccessPolicy } from './access-policy.js';
 import { AccessVerificationService } from './access-verification.service.js';
-import { unauthorized } from './authorization-errors.js';
+import { AccessDenied, unauthorized } from './authorization-errors.js';
+import { DenialAuditor } from './denial-auditor.js';
 
 const BEARER_PATTERN = /^Bearer ([^\s]+)$/i;
 
@@ -16,7 +17,10 @@ const BEARER_PATTERN = /^Bearer ([^\s]+)$/i;
  */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  constructor(private readonly access: AccessVerificationService) {}
+  constructor(
+    private readonly access: AccessVerificationService,
+    private readonly denials: DenialAuditor,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const policy = resolveAccessPolicy(
@@ -29,7 +33,14 @@ export class JwtAuthGuard implements CanActivate {
     const token = BEARER_PATTERN.exec(request.headers.authorization ?? '')?.[1];
     if (!token) throw unauthorized();
 
-    request.user = await this.access.verify(token);
+    try {
+      request.user = await this.access.verify(token);
+    } catch (error) {
+      if (error instanceof AccessDenied) {
+        await this.denials.record(context, error);
+      }
+      throw error;
+    }
     return true;
   }
 }

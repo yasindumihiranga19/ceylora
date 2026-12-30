@@ -5,12 +5,11 @@ import {
   type NewAdminAccount,
 } from '../admin-auth/admin-account.js';
 import { type MfaSetup, MfaService } from '../admin-auth/mfa.service.js';
+import { AuditService } from '../audit/audit.service.js';
 import { hashPassword } from '../auth/password.js';
+import { assertDatabase, CommandError } from '../cli/command.js';
 import { Prisma, RoleName } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-
-/** A reason to stop that is safe to show as it is. */
-export class BootstrapError extends Error {}
 
 export interface SeniorAdminDetails {
   firstName: string;
@@ -26,11 +25,11 @@ export interface PendingSeniorAdmin {
 }
 
 const seniorExists = () =>
-  new BootstrapError(
+  new CommandError(
     'A Senior Admin already exists. This command only creates the first one.',
   );
 const emailTaken = () =>
-  new BootstrapError(
+  new CommandError(
     'This email already belongs to an account. Existing accounts are never converted.',
   );
 
@@ -40,18 +39,12 @@ export class BootstrapService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mfa: MfaService,
+    private readonly audit: AuditService,
   ) {}
 
   /** Checks the live connection is the database the operator confirmed. */
   async assertDatabase(expected: string): Promise<void> {
-    const [{ name }] = await this.prisma.$queryRaw<
-      { name: string }[]
-    >`SELECT current_database()::text AS name`;
-    if (name !== expected) {
-      throw new BootstrapError(
-        `Connected to "${name}" instead of the confirmed database.`,
-      );
-    }
+    await assertDatabase(this.prisma, expected);
   }
 
   /** Disabled senior admins count too: this must not become a way around that. */
@@ -112,7 +105,14 @@ export class BootstrapService {
         await tx.$queryRaw`SELECT id FROM roles WHERE name = 'SENIOR_SUPER_ADMIN' FOR UPDATE`;
         await this.assertNoSeniorAdmin(tx);
         await createAdminAccount(tx, account);
-        return this.mfa.activate(tx, account.accountId, code, now);
+        await this.audit.record(tx, {
+          action: 'SENIOR_ADMIN_BOOTSTRAPPED',
+          actorUserId: null,
+          targetId: account.accountId,
+          origin: {},
+          metadata: {},
+        });
+        return this.mfa.activate(tx, account.accountId, code, {}, now);
       });
     } catch (error) {
       if (error instanceof UnauthorizedException) return null;

@@ -5,6 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { z } from 'zod';
+import type { AuditActor, AuditEvent } from '../audit/audit-events.js';
+import { AuditService } from '../audit/audit.service.js';
 import { type AdminRole, isAdminRole } from '../auth/admin-eligibility.js';
 import { SessionService } from '../auth/session.service.js';
 import {
@@ -87,6 +89,7 @@ export class AdminAccountsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly sessions: SessionService,
+    private readonly audit: AuditService,
   ) {}
 
   async list(
@@ -128,59 +131,133 @@ export class AdminAccountsService {
   /** Blocks sign-in and ends every session, together. Safe to repeat. */
   async deactivate(
     id: string,
-    actorId: string,
+    actor: AuditActor,
     now = new Date(),
   ): Promise<AdminAccountDetails> {
-    await this.prisma.$transaction(async (tx) => {
-      await this.updateJunior(tx, id, { isActive: false });
-      await this.endSessions(tx, id, now);
+    await this.changeJunior(id, actor, 'DEACTIVATE', async (tx) => {
+      const changed = await this.setActive(tx, id, false);
+      const sessionsRevoked = await this.endSessions(tx, id, now);
+      // Repeating it changes nothing, so it is not another event.
+      if (!changed && sessionsRevoked === 0) return;
+      await this.audit.record(tx, {
+        action: 'ADMIN_ACCOUNT_DEACTIVATED',
+        actorUserId: actor.userId,
+        targetId: id,
+        origin: actor,
+        metadata: { sessionsRevoked },
+      });
     });
-    this.logger.log(`Junior admin ${id} deactivated by user ${actorId}`);
+    this.logger.log(`Junior admin ${id} deactivated by user ${actor.userId}`);
     return this.get(id, now);
   }
 
   /** Allows sign-in again. Old sessions stay revoked: they must sign in anew. */
   async activate(
     id: string,
-    actorId: string,
+    actor: AuditActor,
     now = new Date(),
   ): Promise<AdminAccountDetails> {
-    await this.updateJunior(this.prisma, id, { isActive: true });
-    this.logger.log(`Junior admin ${id} activated by user ${actorId}`);
+    await this.changeJunior(id, actor, 'ACTIVATE', async (tx) => {
+      if (!(await this.setActive(tx, id, true))) return;
+      await this.audit.record(tx, {
+        action: 'ADMIN_ACCOUNT_ACTIVATED',
+        actorUserId: actor.userId,
+        targetId: id,
+        origin: actor,
+        metadata: {},
+      });
+    });
+    this.logger.log(`Junior admin ${id} activated by user ${actor.userId}`);
     return this.get(id, now);
   }
 
   async revokeSessions(
     id: string,
-    actorId: string,
+    actor: AuditActor,
     now = new Date(),
   ): Promise<number> {
-    const count = await this.prisma.$transaction(async (tx) => {
-      await this.updateJunior(tx, id, { updatedAt: now });
-      return this.endSessions(tx, id, now);
-    });
+    const count = await this.changeJunior(
+      id,
+      actor,
+      'REVOKE_SESSIONS',
+      async (tx) => {
+        const sessionsRevoked = await this.endSessions(tx, id, now);
+        await this.audit.record(tx, {
+          action: 'ADMIN_SESSIONS_REVOKED',
+          actorUserId: actor.userId,
+          targetId: id,
+          origin: actor,
+          metadata: { sessionsRevoked },
+        });
+        return sessionsRevoked;
+      },
+    );
     this.logger.log(
-      `${count} sessions of junior admin ${id} revoked by user ${actorId}`,
+      `${count} sessions of junior admin ${id} revoked by user ${actor.userId}`,
     );
     return count;
   }
 
-  /** The role is part of the write itself, so it cannot be raced. */
-  private async updateJunior(
-    client: Pick<Prisma.TransactionClient, 'user'>,
+  /**
+   * Runs a change in one transaction, on a junior admin only. An attempt on a
+   * senior admin is refused and recorded.
+   */
+  private async changeJunior<T>(
     id: string,
-    data: { isActive: boolean } | { updatedAt: Date },
+    actor: AuditActor,
+    operation: AuditEvent<'ADMIN_ACCOUNT_CHANGE_DENIED'>['metadata']['operation'],
+    change: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await this.lockJunior(tx, id);
+        return change(tx);
+      });
+    } catch (error) {
+      if (error instanceof SeniorAdminProtected) {
+        await this.audit.recordDenial({
+          action: 'ADMIN_ACCOUNT_CHANGE_DENIED',
+          actorUserId: actor.userId,
+          targetId: id,
+          origin: actor,
+          metadata: { operation },
+        });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Locks the user's row until the transaction ends, so concurrent changes to
+   * one account run in turn. The role is part of the write, so it cannot be raced.
+   */
+  private async lockJunior(
+    tx: Prisma.TransactionClient,
+    id: string,
   ): Promise<void> {
-    const { count } = await client.user.updateMany({
+    const { count } = await tx.user.updateMany({
       where: { id, ...holds(RoleName.JUNIOR_SUPER_ADMIN) },
-      data,
+      data: { updatedAt: new Date() },
     });
     if (count === 1) return;
-    const senior = await client.user.findFirst({
+    const senior = await tx.user.findFirst({
       where: { id, ...holds(RoleName.SENIOR_SUPER_ADMIN) },
       select: { id: true },
     });
-    throw senior ? seniorAdminProtected() : adminNotFound();
+    throw senior ? new SeniorAdminProtected() : adminNotFound();
+  }
+
+  /** Returns whether anything changed. */
+  private async setActive(
+    tx: Prisma.TransactionClient,
+    id: string,
+    isActive: boolean,
+  ): Promise<boolean> {
+    const { count } = await tx.user.updateMany({
+      where: { id, isActive: !isActive },
+      data: { isActive },
+    });
+    return count === 1;
   }
 
   /**
@@ -228,10 +305,13 @@ const adminNotFound = () =>
     message: 'Admin account not found',
   });
 
-const seniorAdminProtected = () =>
-  new ForbiddenException({
-    statusCode: 403,
-    error: 'Forbidden',
-    code: 'SENIOR_ADMIN_PROTECTED',
-    message: 'Senior admin accounts cannot be changed here',
-  });
+class SeniorAdminProtected extends ForbiddenException {
+  constructor() {
+    super({
+      statusCode: 403,
+      error: 'Forbidden',
+      code: 'SENIOR_ADMIN_PROTECTED',
+      message: 'Senior admin accounts cannot be changed here',
+    });
+  }
+}

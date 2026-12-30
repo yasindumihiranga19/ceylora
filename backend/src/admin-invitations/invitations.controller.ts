@@ -17,6 +17,7 @@ import {
   ADMIN_WRITE_THROTTLE,
   INVITATION_EMAIL_THROTTLE,
 } from '../auth/throttling.js';
+import { actorOf } from '../authorization/actor.js';
 import { Roles } from '../authorization/access.decorators.js';
 import type { AuthenticatedRequest } from '../authorization/request-user.js';
 import { idSchema, type Page } from '../common/pagination.js';
@@ -46,7 +47,7 @@ export class InvitationsController {
     @Body({ schema: createInvitationSchema }) dto: CreateInvitationDto,
     @Req() req: AuthenticatedRequest,
   ): Promise<InvitationDeliveryResponse> {
-    return this.invitations.create(dto.email, req.user.id);
+    return this.invitations.create(dto.email, actorOf(req));
   }
 
   @Get()
@@ -73,7 +74,7 @@ export class InvitationsController {
     @Param('id', { schema: idSchema }) id: string,
     @Req() req: AuthenticatedRequest,
   ): Promise<InvitationDeliveryResponse> {
-    return this.invitations.resend(id, req.user.id);
+    return this.invitations.resend(id, actorOf(req));
   }
 
   @Post(':id/revoke')
@@ -84,6 +85,6 @@ export class InvitationsController {
     @Param('id', { schema: idSchema }) id: string,
     @Req() req: AuthenticatedRequest,
   ): Promise<InvitationView> {
-    return this.invitations.revoke(id, req.user.id);
+    return this.invitations.revoke(id, actorOf(req));
   }
 }

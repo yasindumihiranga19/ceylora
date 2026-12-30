@@ -14,6 +14,7 @@ import type { Request, Response } from 'express';
 import type { LoginResponse } from '../auth/auth.service.js';
 import { loginSchema, type LoginDto } from '../auth/dto/login.dto.js';
 import { LOGIN_THROTTLE, MFA_THROTTLE } from '../auth/throttling.js';
+import { actorOf } from '../authorization/actor.js';
 import { Public, Roles } from '../authorization/access.decorators.js';
 import type { AuthenticatedRequest } from '../authorization/request-user.js';
 import {
@@ -145,7 +146,7 @@ export class AdminAuthController {
   ): Promise<RecoveryCodesResponse> {
     return {
       recoveryCodes: await this.mfa.regenerateRecoveryCodes(
-        req.user.id,
+        actorOf(req),
         dto.code,
       ),
     };

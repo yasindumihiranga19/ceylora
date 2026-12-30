@@ -14,6 +14,7 @@ import { AdminAccountsModule } from '../admin-accounts/admin-accounts.module.js'
 import { AdminAuthModule } from '../admin-auth/admin-auth.module.js';
 import { totpCode, totpStepAt } from '../admin-auth/totp.js';
 import { configureApp } from '../app.setup.js';
+import { AuditLogsModule } from '../audit-logs/audit-logs.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { hashSecureToken } from '../auth/secure-token.js';
 import { TokenService } from '../auth/token.service.js';
@@ -104,6 +105,7 @@ describe('Admin invitations and accounts', () => {
         AdminAuthModule,
         AdminInvitationsModule,
         AdminAccountsModule,
+        AuditLogsModule,
         AuthorizationModule,
       ],
     })
@@ -826,6 +828,8 @@ describe('Admin invitations and accounts', () => {
       ['post', `admin/invitations/${ID}/resend`],
       ['post', `admin/invitations/${ID}/revoke`],
       ['get', 'admin/accounts'],
+      ['get', 'admin/audit-logs'],
+      ['get', `admin/audit-logs/${ID}`],
       ['get', `admin/accounts/${ID}`],
       ['post', `admin/accounts/${ID}/activate`],
       ['post', `admin/accounts/${ID}/deactivate`],
@@ -1036,6 +1040,445 @@ describe('Admin invitations and accounts', () => {
       }
       await call('get', 'admin/accounts', seniorToken).expect(200);
       await call('get', 'admin/accounts', otherToken).expect(200);
+    });
+  });
+
+  describe('audit log', () => {
+    const events = () => prisma.rows.auditLog;
+    const actions = () => events().map((e) => e.action as string);
+    const senderInfo = { ipAddress: expect.any(String) as string };
+    const read = (query = '', token = seniorToken) =>
+      call('get', `admin/audit-logs${query}`, token);
+
+    /** Signs INVITEE in up to the MFA step. */
+    const challenge = async () => {
+      const { body } = await call('post', 'auth/admin/login', undefined, {
+        email: INVITEE,
+        password: PASSWORD,
+      }).expect(200);
+      return (body as { challengeToken: string }).challengeToken;
+    };
+    const mfa = (path: string, body: object, token?: string) =>
+      call('post', `auth/admin/mfa/${path}`, token, body);
+
+    it('records each invitation step once, by the right actor', async () => {
+      const { id, token } = await invited();
+      await invitationAction(id, 'resend').expect(200);
+      await step('validate', { token }).expect(400);
+      const live = mailer.lastToken();
+      const secret = secretOf(await accept(live).expect(200));
+      await step('activate', { token: live, code: codeNow(secret, 50) });
+      expect(events()).toHaveLength(2);
+      await step('activate', { token: live, code: codeNow(secret) }).expect(
+        200,
+      );
+      const newAdmin = invitee()!.id as string;
+      const second = await invite('other@ceylora.example').expect(201);
+      const { id: otherId } = (second.body as { invitation: Row }).invitation;
+      await invitationAction(otherId as string, 'revoke').expect(200);
+
+      const expiresAt = new Date(START.getTime() + INVITATION_TTL_MS);
+      const metadata = { expiresAt: expiresAt.toISOString() };
+      const by = (actorUserId: unknown, action: string, targetId: unknown) => ({
+        ...senderInfo,
+        actorUserId,
+        action,
+        targetId,
+        result: 'SUCCESS',
+      });
+      expect(events()).toEqual(
+        [
+          { ...by(senior.id, 'ADMIN_INVITATION_CREATED', id), metadata },
+          { ...by(senior.id, 'ADMIN_INVITATION_RESENT', id), metadata },
+          by(newAdmin, 'ADMIN_MFA_ACTIVATED', newAdmin),
+          by(newAdmin, 'ADMIN_INVITATION_ACCEPTED', id),
+          { ...by(senior.id, 'ADMIN_INVITATION_CREATED', otherId), metadata },
+          by(senior.id, 'ADMIN_INVITATION_REVOKED', otherId),
+        ].map((e) => expect.objectContaining(e) as Row),
+      );
+    });
+
+    it('records recovery codes, regeneration and the attempt limit', async () => {
+      const { secret, activation, user } = await joined();
+      const { recoveryCodes, accessToken } = activation.body as {
+        recoveryCodes: string[];
+        accessToken: string;
+      };
+      advance(2 * STEP_MS);
+      events().length = 0;
+
+      const recovery = {
+        challengeToken: await challenge(),
+        recoveryCode: recoveryCodes[0],
+      };
+      await mfa('recover', recovery).expect(200);
+      await mfa('recover', recovery).expect(401);
+      await mfa(
+        'recovery-codes',
+        { code: codeNow(secret) },
+        accessToken,
+      ).expect(200);
+      const challengeToken = await challenge();
+      for (let i = 0; i < 7; i++) {
+        await mfa('verify', { challengeToken, code: codeNow(secret, 50) });
+      }
+
+      const own = {
+        actorUserId: user.id,
+        targetId: user.id,
+        targetType: 'USER',
+      };
+      expect(events()).toEqual([
+        expect.objectContaining({
+          ...own,
+          action: 'ADMIN_RECOVERY_CODE_USED',
+          metadata: { remaining: 9 },
+        }),
+        expect.objectContaining({
+          ...own,
+          action: 'ADMIN_RECOVERY_CODES_REGENERATED',
+        }),
+        expect.objectContaining({
+          ...own,
+          action: 'ADMIN_MFA_LIMIT_REACHED',
+          result: 'DENIED',
+          metadata: { attempts: 5 },
+        }),
+      ]);
+    });
+
+    it('records account changes once, and only real ones', async () => {
+      const junior = addUser('JUNIOR_SUPER_ADMIN');
+      await sessionFor(junior);
+      await sessionFor(junior);
+      for (const action of [
+        'activate',
+        'deactivate',
+        'deactivate',
+        'activate',
+        'revoke-sessions',
+      ]) {
+        await accountAction(junior.id, action).expect(200);
+      }
+
+      const by = { actorUserId: senior.id, targetId: junior.id };
+      expect(events()).toEqual([
+        expect.objectContaining({
+          ...by,
+          action: 'ADMIN_ACCOUNT_DEACTIVATED',
+          metadata: { sessionsRevoked: 2 },
+        }),
+        expect.objectContaining({ ...by, action: 'ADMIN_ACCOUNT_ACTIVATED' }),
+        expect.objectContaining({
+          ...by,
+          action: 'ADMIN_SESSIONS_REVOKED',
+          metadata: { sessionsRevoked: 0 },
+        }),
+      ]);
+    });
+
+    it('records an attempt to change a senior admin', async () => {
+      const other = addUser('SENIOR_SUPER_ADMIN');
+      await accountAction(other.id, 'deactivate').expect(403);
+      await accountAction(randomUUID(), 'deactivate').expect(404);
+
+      expect(events()).toEqual([
+        expect.objectContaining({
+          action: 'ADMIN_ACCOUNT_CHANGE_DENIED',
+          result: 'DENIED',
+          actorUserId: senior.id,
+          targetId: other.id,
+          metadata: { operation: 'DEACTIVATE' },
+        }),
+      ]);
+    });
+
+    it('records refused users by route and reason, without repeats', async () => {
+      const customer = addUser('CUSTOMER');
+      const token = await sessionFor(customer, false);
+      const withoutMfa = await sessionFor(senior, false);
+      for (let i = 0; i < 4; i++) await read('', token).expect(403);
+      await accountAction(randomUUID(), 'activate', token).expect(403);
+      await read('', withoutMfa).expect(403);
+      await call('get', 'admin/audit-logs').expect(401);
+      await read('', 'not.a.token').expect(401);
+      advance(60_000);
+      await read('', token).expect(403);
+
+      expect(
+        events().map((e) => [e.actorUserId, e.targetId, e.metadata]),
+      ).toEqual([
+        [
+          customer.id,
+          'AuditLogsController.list',
+          { reason: 'ROLE_NOT_ALLOWED', omitted: 0 },
+        ],
+        [
+          customer.id,
+          'AdminAccountsController.activate',
+          { reason: 'ROLE_NOT_ALLOWED', omitted: 0 },
+        ],
+        [
+          senior.id,
+          'AuditLogsController.list',
+          { reason: 'MFA_REQUIRED', omitted: 0 },
+        ],
+        [
+          customer.id,
+          'AuditLogsController.list',
+          { reason: 'ROLE_NOT_ALLOWED', omitted: 3 },
+        ],
+      ]);
+      expect(new Set(actions())).toEqual(new Set(['AUTHORIZATION_DENIED']));
+    });
+
+    it('takes the actor from the session, whatever the request claims', async () => {
+      const claimed = randomUUID();
+      await call('post', 'admin/invitations', seniorToken, {
+        email: INVITEE,
+        actorUserId: claimed,
+      }).expect(400);
+      expect(events()).toHaveLength(0);
+      await invite().set('X-User-Id', claimed).expect(201);
+
+      expect(events()[0].actorUserId).toBe(senior.id);
+      expect(JSON.stringify(events())).not.toContain(claimed);
+    });
+
+    it('stores no secret, even if the client puts one in its user agent', async () => {
+      const { token, secret, activation } = await joined();
+      await accountAction(invitee()!.id, 'revoke-sessions')
+        .set('User-Agent', `curl/8 ${seniorToken}`)
+        .expect(200);
+
+      const stored = JSON.stringify(events());
+      const { recoveryCodes, accessToken } = activation.body as {
+        recoveryCodes: string[];
+        accessToken: string;
+      };
+      expect(stored).toContain('curl/8');
+      for (const value of [
+        token,
+        hashSecureToken(token),
+        PASSWORD,
+        INVITEE,
+        accessToken,
+        ...seniorToken.split('.'),
+        codeNow(secret),
+        cookieOf(activation)!.split(/[=;]/)[1],
+        ...recoveryCodes,
+      ]) {
+        expect(stored).not.toContain(value);
+      }
+    });
+
+    describe('when the record cannot be saved', () => {
+      const snapshot = () => {
+        const { auditLog: _, ...rest } = prisma.rows;
+        return structuredClone(rest);
+      };
+      const cases: Record<string, () => Promise<() => request.Test>> = {
+        'invitation creation': async () => () => invite(),
+        'invitation resend': async () => {
+          const { id } = await invited();
+          return () => invitationAction(id, 'resend');
+        },
+        'invitation revoke': async () => {
+          const { id } = await invited();
+          return () => invitationAction(id, 'revoke');
+        },
+        'invitation acceptance': async () => {
+          const { token } = await invited();
+          const secret = secretOf(await accept(token).expect(200));
+          return () => step('activate', { token, code: codeNow(secret) });
+        },
+        'account deactivation': async () => {
+          const { user } = await joined();
+          return () => accountAction(user.id, 'deactivate');
+        },
+        'session revocation': async () => {
+          const { user } = await joined();
+          return () => accountAction(user.id, 'revoke-sessions');
+        },
+      };
+
+      it.each(Object.keys(cases))('undoes %s', async (name) => {
+        const send = await cases[name]();
+        const before = snapshot();
+        const emails = mailer.invitations.length;
+        prisma.failNextWrite = 'auditLog';
+
+        const response = await send();
+
+        expect(response.status).toBe(500);
+        expect(snapshot()).toEqual(before);
+        expect(mailer.invitations).toHaveLength(emails);
+      });
+
+      it('undoes a recovery-code login, so the code still works', async () => {
+        const { activation } = await joined();
+        const [recoveryCode] = (activation.body as { recoveryCodes: string[] })
+          .recoveryCodes;
+        const challengeToken = await challenge();
+        prisma.failNextWrite = 'auditLog';
+
+        const failed = await mfa('recover', { challengeToken, recoveryCode });
+
+        expect(failed.status).toBe(500);
+        expect(cookieOf(failed)).toBeUndefined();
+        await mfa('recover', { challengeToken, recoveryCode }).expect(200);
+      });
+
+      it('checks no code if the attempt limit cannot be recorded', async () => {
+        const { secret } = await joined();
+        advance(2 * STEP_MS);
+        const challengeToken = await challenge();
+        for (let i = 0; i < 4; i++) {
+          await mfa('verify', { challengeToken, code: codeNow(secret, 50) });
+        }
+        prisma.failNextWrite = 'auditLog';
+
+        await mfa('verify', { challengeToken, code: codeNow(secret) }).expect(
+          500,
+        );
+      });
+
+      it('still refuses access, and logs the loss', async () => {
+        const token = await sessionFor(addUser('CUSTOMER'), false);
+        prisma.failNextWrite = 'auditLog';
+
+        expectCode(await read('', token), 403, 'FORBIDDEN');
+
+        expect(events()).toHaveLength(0);
+        expect(logged.join('\n')).toContain(
+          'Audit record lost: AUTHORIZATION_DENIED',
+        );
+      });
+    });
+
+    describe('reading', () => {
+      /** Records 1 to 5, the last two at the same moment. */
+      const seed = () =>
+        [0, 1000, 2000, 3000, 3000].map((ms, i) =>
+          prisma.insert('auditLog', {
+            id: `00000000-0000-4000-8000-00000000000${i + 1}`,
+            actorUserId: i % 2 ? senior.id : null,
+            action: i < 2 ? 'ADMIN_MFA_ACTIVATED' : 'ADMIN_SESSIONS_REVOKED',
+            targetType: 'USER',
+            targetId: `target-${i + 1}`,
+            result: 'SUCCESS',
+            metadata: { sessionsRevoked: i, password: 'leaked' },
+            createdAt: new Date(START.getTime() + ms),
+          }),
+        );
+      const list = async (query: string) => {
+        const { body } = await read(query).expect(200);
+        const { items, nextCursor } = body as {
+          items: Row[];
+          nextCursor: string | null;
+        };
+        const ids = items.map((i) => Number((i.id as string).at(-1)));
+        return { ids, items, nextCursor };
+      };
+
+      it.each([
+        [2, [[5, 4], [3, 2], [1]]],
+        // Splits the two records that share a time.
+        [1, [[5], [4], [3], [2], [1]]],
+      ])('pages newest first, %i at a time', async (pageSize, pages) => {
+        seed();
+        const seen: number[][] = [];
+        let cursor: string | null = null;
+        do {
+          const page = await list(
+            `?pageSize=${pageSize}${cursor ? `&cursor=${cursor}` : ''}`,
+          );
+          seen.push(page.ids);
+          cursor = page.nextCursor;
+        } while (cursor);
+
+        expect(seen).toEqual(pages);
+      });
+
+      it('filters by actor, action, target, result and time', async () => {
+        seed();
+        const from = (ms: number) =>
+          new Date(START.getTime() + ms).toISOString();
+        for (const [query, ids] of [
+          [`?actorUserId=${senior.id}`, [4, 2]],
+          ['?action=ADMIN_MFA_ACTIVATED', [2, 1]],
+          ['?targetType=USER&targetId=target-3', [3]],
+          ['?targetType=INVITATION', []],
+          ['?result=DENIED', []],
+          [`?from=${from(1000)}&to=${from(3000)}`, [3, 2]],
+          ['?from=2026-12-30T15:30:02%2B05:30', [5, 4, 3]],
+          [`?action=ADMIN_SESSIONS_REVOKED&actorUserId=${senior.id}`, [4]],
+        ] as [string, number[]][]) {
+          expect([query, (await list(query)).ids]).toEqual([query, ids]);
+        }
+      });
+
+      it('drops stored metadata that its action does not allow', async () => {
+        seed();
+        const { items } = await list('');
+
+        expect(items[0].metadata).toEqual({ sessionsRevoked: 4 });
+        expect(items.at(-1)!.metadata).toEqual({});
+        expect(JSON.stringify(items)).not.toContain('leaked');
+      });
+
+      it.each([
+        'pageSize=0',
+        'pageSize=101',
+        'cursor=abc',
+        `cursor=${'A'.repeat(200)}`,
+        'actorUserId=1',
+        'action=NOPE',
+        'targetType=NOPE',
+        'targetId=x',
+        'targetType=USER&targetId=a%20b',
+        'from=yesterday',
+        'from=2026-12-30T10:00:00',
+        'from=2026-12-31T00:00:00Z&to=2026-12-30T00:00:00Z',
+        'sort=id',
+      ])('rejects ?%s', async (query) => {
+        await read(`?${query}`).expect(400);
+      });
+
+      it('shows one record', async () => {
+        const [first] = seed();
+
+        const { body } = await read(`/${first.id}`).expect(200);
+
+        expect(body).toEqual({
+          id: first.id as string,
+          actorUserId: null,
+          action: 'ADMIN_MFA_ACTIVATED',
+          targetType: 'USER',
+          targetId: 'target-1',
+          result: 'SUCCESS',
+          ipAddress: null,
+          userAgent: null,
+          metadata: {},
+          createdAt: START.toISOString(),
+        });
+        expectCode(await read(`/${randomUUID()}`), 404, 'AUDIT_LOG_NOT_FOUND');
+        await read('/1').expect(400);
+      });
+
+      it.each(['post', 'put', 'patch', 'delete'] as const)(
+        'has no %s route',
+        async (method) => {
+          const [{ id }] = seed();
+          for (const path of ['', `/${id}`]) {
+            await request(app.getHttpServer())
+              [method](`/api/admin/audit-logs${path}`)
+              .set('Authorization', `Bearer ${seniorToken}`)
+              .expect(404);
+          }
+          expect(events()).toHaveLength(5);
+        },
+      );
     });
   });
 

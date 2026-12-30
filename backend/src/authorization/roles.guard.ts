@@ -7,6 +7,7 @@ import {
 import type { AuthenticatedRequest } from './request-user.js';
 import { resolveAccessPolicy } from './access-policy.js';
 import { forbidden, unauthorized } from './authorization-errors.js';
+import { DenialAuditor } from './denial-auditor.js';
 
 /**
  * Global, runs after JwtAuthGuard. Applies the route's access policy and
@@ -16,7 +17,9 @@ import { forbidden, unauthorized } from './authorization-errors.js';
 export class RolesGuard implements CanActivate {
   private readonly logger = new Logger(RolesGuard.name);
 
-  canActivate(context: ExecutionContext): boolean {
+  constructor(private readonly denials: DenialAuditor) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const controller = context.getClass();
     const handler = context.getHandler();
     const policy = resolveAccessPolicy(controller, handler);
@@ -27,17 +30,21 @@ export class RolesGuard implements CanActivate {
       .getRequest<Partial<AuthenticatedRequest>>();
     if (!user) throw unauthorized();
 
+    let denied;
     switch (policy.type) {
       case 'authenticated':
         return true;
       case 'roles':
         if (policy.roles.includes(user.role)) return true;
-        throw forbidden();
+        denied = forbidden(user.id, 'ROLE_NOT_ALLOWED');
+        break;
       default:
         this.logger.error(
           `Denied ${controller.name}.${handler.name}: ${policy.type} access policy`,
         );
-        throw forbidden();
+        denied = forbidden(user.id, 'INVALID_POLICY');
     }
+    await this.denials.record(context, denied);
+    throw denied;
   }
 }

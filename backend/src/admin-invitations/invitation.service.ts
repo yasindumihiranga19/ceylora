@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { AuditActor } from '../audit/audit-events.js';
+import { AuditService } from '../audit/audit.service.js';
 import {
   buildTokenUrl,
   generateSecureToken,
@@ -63,6 +65,7 @@ export class InvitationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mailer: Mailer,
+    private readonly audit: AuditService,
     config: ConfigService<Env, true>,
   ) {
     this.acceptancePageUrl = config.get('ADMIN_INVITATION_URL', {
@@ -73,15 +76,15 @@ export class InvitationService {
   /** Invites a junior admin. The email is sent only after the commit. */
   async create(
     email: string,
-    invitedById: string,
+    actor: AuditActor,
     now = new Date(),
   ): Promise<InvitationDeliveryResponse> {
     await this.assertEmailUnregistered(email);
 
     const token = generateSecureToken();
-    const invitation = await this.insert(email, invitedById, token, now);
+    const invitation = await this.insert(email, actor, token, now);
     this.logger.log(
-      `Admin invitation ${invitation.id} created by user ${invitedById}`,
+      `Admin invitation ${invitation.id} created by user ${actor.userId}`,
     );
     return this.deliver(invitation, token);
   }
@@ -122,7 +125,7 @@ export class InvitationService {
    */
   async resend(
     id: string,
-    adminId: string,
+    actor: AuditActor,
     now = new Date(),
   ): Promise<InvitationDeliveryResponse> {
     const current = await this.prisma.adminInvitation.findUnique({
@@ -136,6 +139,7 @@ export class InvitationService {
     await this.assertEmailUnregistered(current.email);
 
     const token = generateSecureToken();
+    const expiresAt = new Date(now.getTime() + INVITATION_TTL_MS);
     await this.prisma.$transaction(async (tx) => {
       // Matching the old hash means that of two concurrent resends only one
       // succeeds, so no email is ever sent with an already dead link.
@@ -143,7 +147,7 @@ export class InvitationService {
         where: { id, tokenHash: current.tokenHash, ...usable(now) },
         data: {
           tokenHash: hashSecureToken(token),
-          expiresAt: new Date(now.getTime() + INVITATION_TTL_MS),
+          expiresAt,
           emailSentAt: null,
         },
       });
@@ -151,15 +155,22 @@ export class InvitationService {
       await tx.adminInvitationEnrollment.deleteMany({
         where: { invitationId: id },
       });
+      await this.audit.record(tx, {
+        action: 'ADMIN_INVITATION_RESENT',
+        actorUserId: actor.userId,
+        targetId: id,
+        origin: actor,
+        metadata: { expiresAt: expiresAt.toISOString() },
+      });
     });
-    this.logger.log(`Admin invitation ${id} resent by user ${adminId}`);
+    this.logger.log(`Admin invitation ${id} resent by user ${actor.userId}`);
     return this.deliver(await this.get(id, now), token);
   }
 
   /** Final: the link stops working at once and cannot be restored. */
   async revoke(
     id: string,
-    adminId: string,
+    actor: AuditActor,
     now = new Date(),
   ): Promise<InvitationView> {
     const revoked = await this.prisma.$transaction(async (tx) => {
@@ -171,31 +182,46 @@ export class InvitationService {
       await tx.adminInvitationEnrollment.deleteMany({
         where: { invitationId: id },
       });
+      await this.audit.record(tx, {
+        action: 'ADMIN_INVITATION_REVOKED',
+        actorUserId: actor.userId,
+        targetId: id,
+        origin: actor,
+        metadata: {},
+      });
       return true;
     });
     if (!revoked) throw await this.explainUnusable(id, now);
-    this.logger.log(`Admin invitation ${id} revoked by user ${adminId}`);
+    this.logger.log(`Admin invitation ${id} revoked by user ${actor.userId}`);
     return this.get(id, now);
   }
 
   private async insert(
     email: string,
-    invitedById: string,
+    actor: AuditActor,
     token: string,
     now: Date,
   ): Promise<InvitationView> {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await expireOverdue(tx, { email }, now);
-        return tx.adminInvitation.create({
+        const invitation = await tx.adminInvitation.create({
           data: {
             email,
-            invitedById,
+            invitedById: actor.userId,
             tokenHash: hashSecureToken(token),
             expiresAt: new Date(now.getTime() + INVITATION_TTL_MS),
           },
           select: invitationSelect,
         });
+        await this.audit.record(tx, {
+          action: 'ADMIN_INVITATION_CREATED',
+          actorUserId: actor.userId,
+          targetId: invitation.id,
+          origin: actor,
+          metadata: { expiresAt: invitation.expiresAt.toISOString() },
+        });
+        return invitation;
       });
     } catch (error) {
       // The race-safe check: a partial unique index on pending emails.

@@ -2,6 +2,8 @@ import { type ExecutionContext, HttpException, Logger } from '@nestjs/common';
 import type { RoleName } from '../generated/prisma/client.js';
 import { Authenticated, Public, Roles } from './access.decorators.js';
 import type { AccessVerificationService } from './access-verification.service.js';
+import { mfaRequired, unauthorized } from './authorization-errors.js';
+import type { DenialAuditor } from './denial-auditor.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { RolesGuard } from './roles.guard.js';
 
@@ -29,10 +31,14 @@ const codeOf = (error: unknown) =>
 
 const userWith = (role: RoleName) => ({ id: 'u', sessionId: 's', role });
 
+const denials = { record: vi.fn() };
+const auditor = denials as unknown as DenialAuditor;
+
 describe('JwtAuthGuard', () => {
   const access = { verify: vi.fn() };
   const guard = new JwtAuthGuard(
     access as unknown as AccessVerificationService,
+    auditor,
   );
 
   beforeEach(() => {
@@ -73,21 +79,30 @@ describe('JwtAuthGuard', () => {
       expect(access.verify).not.toHaveBeenCalled();
     },
   );
+
+  it('records a refused user, but not an unknown caller', async () => {
+    const context = contextFor('member', {
+      headers: { authorization: 'Bearer abc' },
+    });
+    const refused = mfaRequired('u');
+    access.verify.mockRejectedValueOnce(refused);
+    await expect(guard.canActivate(context)).rejects.toBe(refused);
+    access.verify.mockRejectedValueOnce(unauthorized());
+    await expect(guard.canActivate(context)).rejects.toThrow();
+
+    expect(denials.record.mock.calls).toEqual([[context, refused]]);
+  });
 });
 
 describe('RolesGuard', () => {
-  const guard = new RolesGuard();
-  const run = (route: Route, role?: RoleName): unknown => {
-    try {
-      return guard.canActivate(
-        contextFor(route, role ? { user: userWith(role) } : {}),
-      );
-    } catch (error) {
-      return codeOf(error);
-    }
-  };
+  const guard = new RolesGuard(auditor);
+  const run = (route: Route, role?: RoleName): Promise<unknown> =>
+    guard
+      .canActivate(contextFor(route, role ? { user: userWith(role) } : {}))
+      .catch(codeOf);
 
   beforeEach(() => {
+    denials.record.mockReset();
     vi.spyOn(Logger.prototype, 'error').mockReturnValue(undefined);
   });
 
@@ -95,30 +110,42 @@ describe('RolesGuard', () => {
     vi.restoreAllMocks();
   });
 
-  it('allows a public route without a user', () => {
-    expect(run('open')).toBe(true);
+  it('allows a public route without a user', async () => {
+    expect(await run('open')).toBe(true);
   });
 
-  it('allows any role on an authenticated route', () => {
-    expect(run('member', 'CUSTOMER')).toBe(true);
-    expect(run('member', 'JUNIOR_SUPER_ADMIN')).toBe(true);
+  it('allows any role on an authenticated route', async () => {
+    expect(await run('member', 'CUSTOMER')).toBe(true);
+    expect(await run('member', 'JUNIOR_SUPER_ADMIN')).toBe(true);
   });
 
-  it('allows only the listed role, with no implied hierarchy', () => {
-    expect(run('senior', 'SENIOR_SUPER_ADMIN')).toBe(true);
-    expect(run('senior', 'JUNIOR_SUPER_ADMIN')).toBe('FORBIDDEN');
-    expect(run('senior', 'CUSTOMER')).toBe('FORBIDDEN');
+  it('allows only the listed role, with no implied hierarchy', async () => {
+    expect(await run('senior', 'SENIOR_SUPER_ADMIN')).toBe(true);
+    expect(await run('senior', 'JUNIOR_SUPER_ADMIN')).toBe('FORBIDDEN');
+    expect(await run('senior', 'CUSTOMER')).toBe('FORBIDDEN');
   });
 
   it.each(['undecorated', 'conflict'] as const)(
     'denies the "%s" route even to a senior admin',
-    (route) => {
-      expect(run(route, 'SENIOR_SUPER_ADMIN')).toBe('FORBIDDEN');
+    async (route) => {
+      expect(await run(route, 'SENIOR_SUPER_ADMIN')).toBe('FORBIDDEN');
     },
   );
 
-  it('fails closed if no verified user is attached', () => {
-    expect(run('member')).toBe('UNAUTHORIZED');
-    expect(run('senior')).toBe('UNAUTHORIZED');
+  it.each([
+    ['senior', 'ROLE_NOT_ALLOWED'],
+    ['undecorated', 'INVALID_POLICY'],
+  ] as const)('records why "%s" was refused', async (route, reason) => {
+    await run(route, 'CUSTOMER');
+
+    expect(denials.record).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ userId: 'u', reason }),
+    );
+  });
+
+  it('fails closed if no verified user is attached', async () => {
+    expect(await run('member')).toBe('UNAUTHORIZED');
+    expect(await run('senior')).toBe('UNAUTHORIZED');
   });
 });

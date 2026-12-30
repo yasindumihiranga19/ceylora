@@ -7,42 +7,14 @@ import {
   lastNameField,
   newPasswordField,
 } from '../auth/dto/fields.js';
-import {
-  BootstrapError,
-  type BootstrapService,
-  type PendingSeniorAdmin,
+import { CommandError } from '../cli/command.js';
+import { CancelledError, type Terminal } from '../cli/terminal.js';
+import type {
+  BootstrapService,
+  PendingSeniorAdmin,
 } from './bootstrap.service.js';
-import { CancelledError, type Terminal } from './terminal.js';
 
 export const MAX_CODE_ATTEMPTS = 5;
-
-export interface DatabaseTarget {
-  host: string;
-  name: string;
-}
-
-/** Where a connection URL points, without its credentials. */
-export function databaseTarget(connectionUrl: string): DatabaseTarget {
-  const url = new URL(connectionUrl);
-  return {
-    // The driver lets a ?host= parameter override the URL's own host.
-    host: url.searchParams.get('host') ?? url.host,
-    name: decodeURIComponent(url.pathname.slice(1)),
-  };
-}
-
-/** Runs before any connection is opened. */
-export async function confirmDatabase(
-  terminal: Terminal,
-  { host, name }: DatabaseTarget,
-): Promise<void> {
-  terminal.write('Create the first CEYLORA Senior Admin\n');
-  terminal.write(`Database: ${name}\nHost:     ${host}\n`);
-  const typed = await terminal.ask('Type the database name to continue: ');
-  if (typed.trim() !== name) {
-    throw new BootstrapError('The name does not match.');
-  }
-}
 
 export async function createFirstSeniorAdmin(
   terminal: Terminal,
@@ -68,7 +40,7 @@ export async function createFirstSeniorAdmin(
   terminal.write('No verification email is sent, so check the address.');
   const answer = await terminal.ask('Is this correct? Type "yes": ');
   if (answer.trim().toLowerCase() !== 'yes') {
-    throw new BootstrapError('Not confirmed.');
+    throw new CommandError('Not confirmed.');
   }
 
   const pending = await service.prepare({
@@ -118,7 +90,7 @@ async function confirmCode(
       "That code is not correct. Check this computer's and your phone's clocks.",
     );
   }
-  throw new BootstrapError('Too many wrong codes.');
+  throw new CommandError('Too many wrong codes.');
 }
 
 async function askNewPassword(terminal: Terminal): Promise<string> {

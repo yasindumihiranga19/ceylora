@@ -6,6 +6,7 @@ import {
   AdminLoginService,
 } from '../admin-auth/admin-login.service.js';
 import { type MfaSetup, MfaService } from '../admin-auth/mfa.service.js';
+import { AuditService } from '../audit/audit.service.js';
 import type { AuthResult } from '../auth/auth.service.js';
 import { hashPassword } from '../auth/password.js';
 import { hashSecureToken } from '../auth/secure-token.js';
@@ -39,6 +40,7 @@ export class InvitationAcceptanceService {
     private readonly prisma: PrismaService,
     private readonly mfa: MfaService,
     private readonly adminLogin: AdminLoginService,
+    private readonly audit: AuditService,
   ) {}
 
   async preview(token: string, now = new Date()): Promise<InvitationPreview> {
@@ -115,7 +117,20 @@ export class InvitationAcceptanceService {
         if (count !== 1) throw invalidInvitation();
 
         const user = await this.createJuniorAdmin(tx, id, email);
-        const recoveryCodes = await this.mfa.activate(tx, user.id, code, now);
+        const recoveryCodes = await this.mfa.activate(
+          tx,
+          user.id,
+          code,
+          metadata,
+          now,
+        );
+        await this.audit.record(tx, {
+          action: 'ADMIN_INVITATION_ACCEPTED',
+          actorUserId: user.id,
+          targetId: id,
+          origin: metadata,
+          metadata: {},
+        });
         const refresh = await this.adminLogin.openSession(
           tx,
           user.id,

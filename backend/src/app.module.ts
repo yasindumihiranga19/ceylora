@@ -7,6 +7,7 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { envSchema } from './config/env.schema.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { AuditLogsModule } from './audit-logs/audit-logs.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AuthorizationModule } from './authorization/authorization.module.js';
 
@@ -22,6 +23,7 @@ import { AuthorizationModule } from './authorization/authorization.module.js';
     AdminAuthModule,
     AdminInvitationsModule,
     AdminAccountsModule,
+    AuditLogsModule,
     AuthorizationModule,
   ],
   controllers: [AppController],

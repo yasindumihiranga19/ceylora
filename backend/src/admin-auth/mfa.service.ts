@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { toDataURL } from 'qrcode';
+import type { AuditActor, RequestOrigin } from '../audit/audit-events.js';
+import { AuditService } from '../audit/audit.service.js';
 import { hashSecureToken } from '../auth/secure-token.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -46,6 +48,7 @@ export class MfaService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cipher: MfaSecretCipher,
+    private readonly audit: AuditService,
   ) {}
 
   /**
@@ -91,6 +94,7 @@ export class MfaService {
     tx: Prisma.TransactionClient,
     userId: string,
     code: string,
+    origin: RequestOrigin,
     now: Date,
   ): Promise<string[]> {
     const mfa = await tx.adminMfa.findUnique({
@@ -111,6 +115,13 @@ export class MfaService {
       data: { activatedAt: now, lastUsedStep: step },
     });
     if (count !== 1) throw invalidMfaCode();
+    await this.audit.record(tx, {
+      action: 'ADMIN_MFA_ACTIVATED',
+      actorUserId: userId,
+      targetId: userId,
+      origin,
+      metadata: {},
+    });
     return this.replaceRecoveryCodes(tx, userId, now);
   }
 
@@ -119,7 +130,11 @@ export class MfaService {
    * at the limit. Commits on its own, so a failed login cannot undo it, and
    * parallel guesses cannot exceed the limit: they queue on the row lock.
    */
-  async reserveAttempt(userId: string, now: Date): Promise<void> {
+  async reserveAttempt(
+    userId: string,
+    origin: RequestOrigin,
+    now: Date,
+  ): Promise<void> {
     const allowed = await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.adminMfa.updateMany({
         where: {
@@ -143,6 +158,13 @@ export class MfaService {
             failedAttempts: 0,
             lockedUntil: new Date(now.getTime() + LOCK_MS),
           },
+        });
+        await this.audit.record(tx, {
+          action: 'ADMIN_MFA_LIMIT_REACHED',
+          actorUserId: userId,
+          targetId: userId,
+          origin,
+          metadata: { attempts: failedAttempts },
         });
         this.logger.warn(`MFA attempt limit reached for user ${userId}`);
       }
@@ -181,6 +203,7 @@ export class MfaService {
     tx: Prisma.TransactionClient,
     userId: string,
     code: string,
+    origin: RequestOrigin,
     now: Date,
   ): Promise<number> {
     // Atomic: a concurrent request waits on the row lock, re-checks used_at
@@ -200,21 +223,37 @@ export class MfaService {
       where: { userId },
       data: { failedAttempts: 0, lockedUntil: null },
     });
-    return tx.mfaRecoveryCode.count({
+    const remaining = await tx.mfaRecoveryCode.count({
       where: { userId, usedAt: null, revokedAt: null },
     });
+    await this.audit.record(tx, {
+      action: 'ADMIN_RECOVERY_CODE_USED',
+      actorUserId: userId,
+      targetId: userId,
+      origin,
+      metadata: { remaining },
+    });
+    return remaining;
   }
 
   /** Requires a fresh TOTP code: neither a session nor a recovery code is enough. */
   async regenerateRecoveryCodes(
-    userId: string,
+    actor: AuditActor,
     code: string,
     now = new Date(),
   ): Promise<string[]> {
-    await this.reserveAttempt(userId, now);
+    const { userId } = actor;
+    await this.reserveAttempt(userId, actor, now);
     const codes = await this.prisma.$transaction(async (tx) => {
       // Also locks the MFA row, so concurrent regenerations run in turn.
       await this.acceptTotp(tx, userId, code, now);
+      await this.audit.record(tx, {
+        action: 'ADMIN_RECOVERY_CODES_REGENERATED',
+        actorUserId: userId,
+        targetId: userId,
+        origin: actor,
+        metadata: {},
+      });
       return this.replaceRecoveryCodes(tx, userId, now);
     });
     this.logger.log(`Recovery codes regenerated for user ${userId}`);

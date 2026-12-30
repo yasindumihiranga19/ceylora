@@ -30,6 +30,11 @@ enum AdminInvitationStatus {
   REVOKED
 }
 
+enum AuditResult {
+  SUCCESS
+  DENIED
+}
+
 /// DB CHECK users_email_normalized_chk: email = lower(btrim(email)) (raw SQL in migration)
 model User {
   id              String   @id @default(uuid()) @db.Uuid
@@ -253,4 +258,30 @@ model AdminInvitationEnrollment {
   invitation AdminInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
 
   @@map("admin_invitation_enrollments")
+}
+
+/// Security-relevant events. Append-only: triggers in the migration (raw SQL)
+/// reject UPDATE and TRUNCATE, and DELETE except by the retention command for
+/// rows older than six months. CHECK: metadata is an object of at most 4 KB.
+/// Ids are deliberately not foreign keys: a record outlives what it refers to.
+model AuditLog {
+  id          String      @id @default(uuid()) @db.Uuid
+  /// Null for events caused by the system or a command, not by a signed-in user.
+  actorUserId String?     @map("actor_user_id") @db.Uuid
+  /// One of the names in src/audit/audit-events.ts.
+  action      String      @db.VarChar(64)
+  targetType  String      @map("target_type") @db.VarChar(32)
+  targetId    String?     @map("target_id") @db.VarChar(100)
+  result      AuditResult
+  ipAddress   String?     @map("ip_address") @db.VarChar(45)
+  userAgent   String?     @map("user_agent") @db.VarChar(255)
+  /// Only the fields the action's schema allows. Never secrets.
+  metadata    Json        @default("{}")
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt, id])
+  @@index([actorUserId, createdAt])
+  @@index([action, createdAt])
+  @@index([targetType, targetId, createdAt])
+  @@map("audit_logs")
 }

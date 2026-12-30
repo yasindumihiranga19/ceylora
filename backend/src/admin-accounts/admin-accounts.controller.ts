@@ -15,6 +15,7 @@ import {
   ADMIN_READ_THROTTLE,
   ADMIN_WRITE_THROTTLE,
 } from '../auth/throttling.js';
+import { actorOf } from '../authorization/actor.js';
 import { Roles } from '../authorization/access.decorators.js';
 import type { AuthenticatedRequest } from '../authorization/request-user.js';
 import { idSchema, type Page, type Pagination } from '../common/pagination.js';
@@ -62,7 +63,7 @@ export class AdminAccountsController {
     @Param('id', { schema: idSchema }) id: string,
     @Req() req: AuthenticatedRequest,
   ): Promise<AdminAccountDetails> {
-    return this.accounts.activate(id, req.user.id);
+    return this.accounts.activate(id, actorOf(req));
   }
 
   @Post(':id/deactivate')
@@ -73,7 +74,7 @@ export class AdminAccountsController {
     @Param('id', { schema: idSchema }) id: string,
     @Req() req: AuthenticatedRequest,
   ): Promise<AdminAccountDetails> {
-    return this.accounts.deactivate(id, req.user.id);
+    return this.accounts.deactivate(id, actorOf(req));
   }
 
   @Post(':id/revoke-sessions')
@@ -85,7 +86,7 @@ export class AdminAccountsController {
     @Req() req: AuthenticatedRequest,
   ): Promise<RevokedSessionsResponse> {
     return {
-      revokedSessions: await this.accounts.revokeSessions(id, req.user.id),
+      revokedSessions: await this.accounts.revokeSessions(id, actorOf(req)),
     };
   }
 }

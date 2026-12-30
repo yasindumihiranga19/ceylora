@@ -77,6 +77,7 @@ const MODELS: Record<string, Model> = {
     defaults: () => ({ ...id(), status: 'PENDING', updatedAt: new Date() }),
     relations: { invitedBy: { model: 'user', on: ['invitedById', 'id'] } },
   },
+  auditLog: { key: ['id'], defaults: id },
   adminInvitationEnrollment: {
     key: ['invitationId'],
     relations: {
@@ -152,6 +153,7 @@ export class InMemoryPrisma {
       const value = comparable(row[field] ?? null) as any;
       if (!isPlain(wanted)) return value === comparable(wanted);
       return Object.entries(wanted).every(([operator, raw]) => {
+        if (raw === undefined) return true;
         const operand = comparable(raw) as any;
         if (operator === 'not') return value !== operand;
         if (value === null) return false;
@@ -159,6 +161,7 @@ export class InMemoryPrisma {
         if (operator === 'lt') return value < operand;
         if (operator === 'lte') return value <= operand;
         if (operator === 'gt') return value > operand;
+        if (operator === 'gte') return value >= operand;
         throw new Error(`Unsupported filter: ${operator}`);
       });
     });

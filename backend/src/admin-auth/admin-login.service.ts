@@ -140,7 +140,7 @@ export class AdminLoginService {
       MfaMethod.TOTP,
       metadata,
       now,
-      (tx) => this.mfa.activate(tx, challenge.user.id, code, now),
+      (tx) => this.mfa.activate(tx, challenge.user.id, code, metadata, now),
     );
     this.logger.log(`MFA activated for user ${challenge.user.id}`);
     return { ...login, body: { ...login.body, recoveryCodes: proof } };
@@ -154,7 +154,7 @@ export class AdminLoginService {
     now = new Date(),
   ): Promise<AuthResult<LoginResponse>> {
     const challenge = await this.findEnrolledChallenge(challengeToken, now);
-    await this.mfa.reserveAttempt(challenge.user.id, now);
+    await this.mfa.reserveAttempt(challenge.user.id, metadata, now);
     const { login } = await this.complete(
       challenge,
       MfaMethod.TOTP,
@@ -173,14 +173,20 @@ export class AdminLoginService {
     now = new Date(),
   ): Promise<AuthResult<RecoveryLoginResponse>> {
     const challenge = await this.findEnrolledChallenge(challengeToken, now);
-    await this.mfa.reserveAttempt(challenge.user.id, now);
+    await this.mfa.reserveAttempt(challenge.user.id, metadata, now);
     const { login, proof } = await this.complete(
       challenge,
       MfaMethod.RECOVERY_CODE,
       metadata,
       now,
       (tx) =>
-        this.mfa.redeemRecoveryCode(tx, challenge.user.id, recoveryCode, now),
+        this.mfa.redeemRecoveryCode(
+          tx,
+          challenge.user.id,
+          recoveryCode,
+          metadata,
+          now,
+        ),
     );
     this.logger.warn(
       `Recovery code used by user ${challenge.user.id}: ${proof} left`,

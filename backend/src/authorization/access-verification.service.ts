@@ -44,7 +44,7 @@ export class AccessVerificationService {
     const user = await this.findUser(claims);
 
     if (!user) throw unauthorized();
-    if (!user.isActive) throw accountDisabled();
+    if (!user.isActive) throw accountDisabled(user.id);
 
     const session = user.sessions[0];
     if (!session) throw unauthorized();
@@ -54,11 +54,11 @@ export class AccessVerificationService {
     // Each user holds at most one role (unique index on user_roles.user_id).
     // Registration always assigns it, so having none is a data fault: deny.
     const role = user.roles[0]?.role.name;
-    if (!role) throw forbidden();
+    if (!role) throw forbidden(user.id, 'NO_ROLE');
     // The signed claim records how this session began, which cannot go stale.
     // Without this, promoting a customer would hand their password-only
     // session admin access.
-    if (isAdminRole(role) && !claims.mfa) throw mfaRequired();
+    if (isAdminRole(role) && !claims.mfa) throw mfaRequired(user.id);
 
     return { id: user.id, sessionId: session.id, role };
   }

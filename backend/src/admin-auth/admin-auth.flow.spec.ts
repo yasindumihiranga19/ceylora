@@ -154,6 +154,7 @@ class InMemoryPrisma {
   readonly mfaRecoveryCode = new Table('id');
   readonly adminSession = new Table('sessionId');
   readonly authAccount = new Table('id');
+  readonly auditLog = new Table('id');
 
   private get tables(): Table[] {
     return [
@@ -163,6 +164,7 @@ class InMemoryPrisma {
       this.adminMfa,
       this.mfaRecoveryCode,
       this.adminSession,
+      this.auditLog,
     ];
   }
 
