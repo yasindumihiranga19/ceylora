@@ -21,6 +21,7 @@ import {
   type ResetPasswordDto,
   resetPasswordSchema,
 } from './dto/password.dto.js';
+import { KnownDevices } from './known-devices.js';
 import { clearRefreshCookie } from './refresh-cookie.js';
 import {
   FORGOT_PASSWORD_THROTTLE,
@@ -42,7 +43,10 @@ const originOf = (req: Request): RequestOrigin => ({
 @Controller('auth')
 @UseGuards(ThrottlerGuard)
 export class PasswordResetController {
-  constructor(private readonly passwords: CustomerPasswordService) {}
+  constructor(
+    private readonly passwords: CustomerPasswordService,
+    private readonly devices: KnownDevices,
+  ) {}
 
   @Public()
   @Post('forgot-password')
@@ -67,8 +71,10 @@ export class PasswordResetController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<MessageResponse> {
-    await this.passwords.reset(dto, originOf(req));
+    const email = await this.passwords.reset(dto, originOf(req));
     clearRefreshCookie(res);
+    // So the owner can sign in even while someone is guessing.
+    await this.devices.rememberOwner(res, email);
     return { message: PASSWORD_RESET_MESSAGE };
   }
 }

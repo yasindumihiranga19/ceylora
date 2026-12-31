@@ -84,10 +84,23 @@ export class AdminLoginService {
     private readonly mfa: MfaService,
   ) {}
 
-  /** Checks the password and opens a challenge for the MFA step. */
-  async login(
+  /**
+   * Checks the password and opens a challenge for the MFA step. Attempts are
+   * limited together with the customer login; wrong codes by MfaService.
+   */
+  login(
     dto: LoginDto,
+    knownDevice = false,
     now = new Date(),
+  ): Promise<AdminChallengeResponse> {
+    return this.auth.limitSignIn(dto, knownDevice, () =>
+      this.openChallenge(dto, now),
+    );
+  }
+
+  private async openChallenge(
+    dto: LoginDto,
+    now: Date,
   ): Promise<AdminChallengeResponse> {
     const user = await this.auth.verifyCredentials(dto);
     // Customers, disabled admins and wrong passwords are indistinguishable.

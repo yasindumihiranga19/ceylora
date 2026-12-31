@@ -56,6 +56,8 @@ vi.mock('argon2', async (original) => ({
 
 class FakeMailer extends Mailer {
   delivers = true;
+  sendRegistrationNotice = () => Promise.resolve();
+  sendAdminSignInLink = () => Promise.resolve();
   error?: Error;
   resets: PasswordResetMessage[] = [];
   sendEmailVerification = () => Promise.resolve();
@@ -348,7 +350,6 @@ describe('Customer management', () => {
       const raw = mailer.lastToken();
       expect(message).toEqual({
         to: customer.email,
-        firstName: 'Asha',
         resetUrl: `${env.PASSWORD_RESET_URL}#token=${raw}`,
         expiresAt: new Date(START.getTime() + PASSWORD_RESET_TTL_MS),
       });

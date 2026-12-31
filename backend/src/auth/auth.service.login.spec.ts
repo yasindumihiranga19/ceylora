@@ -1,19 +1,16 @@
-import {
-  ForbiddenException,
-  Logger,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Logger, UnauthorizedException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { hash, needsRehash, verify } from 'argon2';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   AuthService,
-  EMAIL_NOT_VERIFIED,
   INVALID_CREDENTIALS,
   INVALID_SESSION,
 } from './auth.service.js';
 import type { LoginDto } from './dto/login.dto.js';
 import { EmailVerificationService } from './email-verification.service.js';
+import { PasswordAttempts } from './password-attempts.js';
+import { RegistrationNoticeService } from './registration-notice.service.js';
 import { SessionService } from './session.service.js';
 import { TokenService } from './token.service.js';
 
@@ -78,8 +75,10 @@ describe('AuthService login, refresh and logout', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         AuthService,
+        PasswordAttempts,
         { provide: PrismaService, useValue: prisma },
         { provide: EmailVerificationService, useValue: {} },
+        { provide: RegistrationNoticeService, useValue: {} },
         { provide: SessionService, useValue: sessions },
         { provide: TokenService, useValue: tokens },
       ],
@@ -297,21 +296,21 @@ describe('AuthService login, refresh and logout', () => {
       },
     );
 
-    it('rejects an unverified email with 403 EMAIL_NOT_VERIFIED', async () => {
+    it('rejects an unverified email exactly like a wrong password', async () => {
       prisma.user.findUnique.mockResolvedValue({
         ...customer,
         isEmailVerified: false,
       });
+      const unverified = await loginError();
 
-      const error = await loginError();
+      prisma.user.findUnique.mockResolvedValue(customer);
+      vi.mocked(verify).mockResolvedValue(false);
+      const wrongPassword = await loginError();
 
-      expect(error).toBeInstanceOf(ForbiddenException);
-      expect((error as ForbiddenException).getResponse()).toEqual({
-        statusCode: 403,
-        error: 'Forbidden',
-        code: EMAIL_NOT_VERIFIED,
-        message: 'Email address has not been verified',
-      });
+      expect(unverified).toBeInstanceOf(UnauthorizedException);
+      expect((unverified as UnauthorizedException).getResponse()).toEqual(
+        (wrongPassword as UnauthorizedException).getResponse(),
+      );
       expect(sessions.create).not.toHaveBeenCalled();
     });
 

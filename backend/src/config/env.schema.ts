@@ -75,6 +75,13 @@ export const envSchema = z
       .refine(isTokenPageUrl, {
         error: 'must be an http(s) URL without a #fragment',
       }),
+    // Frontend page that lets an admin's new browser sign in. Same rules.
+    ADMIN_SIGN_IN_LINK_URL: z
+      .string()
+      .default('http://localhost:5173/admin/sign-in-link')
+      .refine(isTokenPageUrl, {
+        error: 'must be an http(s) URL without a #fragment',
+      }),
     // Frontend page where a customer chooses a new password. Same rules.
     PASSWORD_RESET_URL: z
       .string()
@@ -149,6 +156,7 @@ export const envSchema = z
     for (const field of [
       'EMAIL_VERIFICATION_URL',
       'ADMIN_INVITATION_URL',
+      'ADMIN_SIGN_IN_LINK_URL',
       'PASSWORD_RESET_URL',
     ] as const) {
       if (

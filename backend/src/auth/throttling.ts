@@ -33,7 +33,7 @@ export const throttlerOptions: ThrottlerModuleOptions = {
   getTracker: (req) => clientKey(String(req.ip)),
 };
 
-/** Password guessing is the main threat: 5 attempts per minute. */
+/** Password guessing is the main threat. PasswordAttempts also limits it per account. */
 export const LOGIN_THROTTLE = { default: { ttl: MINUTE_MS, limit: 5 } };
 /** Each request costs a password hash, and a success sends an email. */
 export const REGISTER_THROTTLE = { default: { ttl: MINUTE_MS, limit: 5 } };
@@ -64,6 +64,11 @@ export const PROFILE_WRITE_THROTTLE = {
 };
 /** Per IP; wrong codes are also limited per account (MAX_FAILED_ATTEMPTS). */
 export const MFA_THROTTLE = { default: { ttl: MINUTE_MS, limit: 10 } };
+/** On top of the per-account limits, limits probing many emails. */
+export const SIGN_IN_LINK_THROTTLE = { default: { ttl: MINUTE_MS, limit: 3 } };
+export const USE_SIGN_IN_LINK_THROTTLE = {
+  default: { ttl: MINUTE_MS, limit: 10 },
+};
 /** Each request sends an email. */
 export const INVITATION_EMAIL_THROTTLE = {
   default: { ttl: MINUTE_MS, limit: 5 },

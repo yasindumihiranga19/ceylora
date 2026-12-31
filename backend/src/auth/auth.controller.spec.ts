@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   HttpStatus,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -15,13 +14,11 @@ import type { Request, Response } from 'express';
 import {
   AuthController,
   EMAIL_VERIFIED_MESSAGE,
+  REGISTRATION_ACCEPTED_MESSAGE,
   RESEND_VERIFICATION_MESSAGE,
 } from './auth.controller.js';
-import {
-  AuthService,
-  INVALID_SESSION,
-  type RegisteredUser,
-} from './auth.service.js';
+import { AuthService, INVALID_SESSION } from './auth.service.js';
+import { KnownDevices } from './known-devices.js';
 import { REFRESH_COOKIE_NAME } from './refresh-cookie.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import {
@@ -33,19 +30,7 @@ const dto: RegisterDto = {
   firstName: 'Nimal',
   lastName: 'Perera',
   email: 'nimal@ceylora.example',
-  password: 'Cinnamon#2026',
   phoneNumber: '+94771234567',
-};
-
-const registeredUser: RegisteredUser = {
-  id: '3f1c2b8e-6a4d-4f6e-9b1a-2c7d8e9f0a1b',
-  firstName: 'Nimal',
-  lastName: 'Perera',
-  email: 'nimal@ceylora.example',
-  phoneNumber: '+94771234567',
-  isEmailVerified: false,
-  role: 'CUSTOMER',
-  createdAt: new Date('2026-12-22T10:00:00Z'),
 };
 
 const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
@@ -95,6 +80,11 @@ describe('AuthController', () => {
     logout: vi.fn(),
   };
   const emailVerification = { verify: vi.fn(), resend: vi.fn() };
+  const devices = {
+    rememberSession: vi.fn(),
+    rememberOwner: vi.fn(),
+    isKnown: vi.fn(),
+  };
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -104,6 +94,7 @@ describe('AuthController', () => {
       providers: [
         { provide: AuthService, useValue: authService },
         { provide: EmailVerificationService, useValue: emailVerification },
+        { provide: KnownDevices, useValue: devices },
       ],
     })
       // Rate limiting is covered by the e2e tests.
@@ -119,39 +110,50 @@ describe('AuthController', () => {
   });
 
   describe('register', () => {
-    it('passes the validated DTO to AuthService.register', async () => {
-      authService.register.mockResolvedValue(registeredUser);
+    const register = () => controller.register(dto, mockRequest());
 
-      await controller.register(dto);
+    it('passes the validated DTO and request origin to AuthService', async () => {
+      await register();
 
       expect(authService.register).toHaveBeenCalledTimes(1);
-      expect(authService.register).toHaveBeenCalledWith(dto);
+      expect(authService.register).toHaveBeenCalledWith(dto, {
+        ipAddress: '203.0.113.7',
+        userAgent: 'Mozilla/5.0',
+      });
     });
 
-    it('returns the safe user from the service', async () => {
-      authService.register.mockResolvedValue(registeredUser);
-
-      await expect(controller.register(dto)).resolves.toEqual(registeredUser);
+    it('answers 202 with a fixed message only', async () => {
+      await expect(register()).resolves.toEqual({
+        message: REGISTRATION_ACCEPTED_MESSAGE,
+      });
+      expect(statusCodeOf('register')).toBe(HttpStatus.ACCEPTED);
     });
 
-    it('propagates service errors such as a duplicate email', async () => {
-      const conflict = new ConflictException(
-        'An account with this email already exists',
-      );
-      authService.register.mockRejectedValue(conflict);
+    it('propagates unexpected service errors', async () => {
+      const failure = new Error('database down');
+      authService.register.mockRejectedValue(failure);
 
-      await expect(controller.register(dto)).rejects.toBe(conflict);
+      await expect(register()).rejects.toBe(failure);
     });
   });
 
   describe('verifyEmail', () => {
     it('verifies the token and confirms with 200 OK', async () => {
-      emailVerification.verify.mockResolvedValue(undefined);
+      emailVerification.verify.mockResolvedValue('nimal@ceylora.example');
+      const body = { token: TOKEN, password: 'Cinnamon#2026' };
+      const { typed } = mockResponse();
 
-      await expect(controller.verifyEmail({ token: TOKEN })).resolves.toEqual({
-        message: EMAIL_VERIFIED_MESSAGE,
+      await expect(
+        controller.verifyEmail(body, mockRequest(), typed),
+      ).resolves.toEqual({ message: EMAIL_VERIFIED_MESSAGE });
+      expect(devices.rememberOwner).toHaveBeenCalledWith(
+        typed,
+        'nimal@ceylora.example',
+      );
+      expect(emailVerification.verify).toHaveBeenCalledWith(body, {
+        ipAddress: '203.0.113.7',
+        userAgent: 'Mozilla/5.0',
       });
-      expect(emailVerification.verify).toHaveBeenCalledWith(TOKEN);
       expect(statusCodeOf('verifyEmail')).toBe(HttpStatus.OK);
     });
 
@@ -159,9 +161,14 @@ describe('AuthController', () => {
       const invalid = new BadRequestException(INVALID_VERIFICATION_LINK);
       emailVerification.verify.mockRejectedValue(invalid);
 
-      await expect(controller.verifyEmail({ token: TOKEN })).rejects.toBe(
-        invalid,
-      );
+      await expect(
+        controller.verifyEmail(
+          { token: TOKEN, password: 'Cinnamon#2026' },
+          mockRequest(),
+          mockResponse().typed,
+        ),
+      ).rejects.toBe(invalid);
+      expect(devices.rememberOwner).not.toHaveBeenCalled();
     });
   });
 
@@ -224,7 +231,7 @@ describe('AuthController', () => {
     const loginBody = {
       ...ACCESS_BODY,
       user: {
-        id: registeredUser.id,
+        id: '3f1c2b8e-6a4d-4f6e-9b1a-2c7d8e9f0a1b',
         firstName: 'Nimal',
         lastName: 'Perera',
         email: 'nimal@ceylora.example',
@@ -232,7 +239,8 @@ describe('AuthController', () => {
       },
     };
 
-    it('passes the DTO with the user agent and IP, answering 200', async () => {
+    it('passes the DTO, user agent, IP and whether the browser is known, answering 200', async () => {
+      devices.isKnown.mockResolvedValueOnce(true);
       authService.login.mockResolvedValue({
         body: loginBody,
         refresh: REFRESH,
@@ -241,10 +249,15 @@ describe('AuthController', () => {
 
       await controller.login(loginDto, mockRequest(), typed);
 
-      expect(authService.login).toHaveBeenCalledWith(loginDto, {
-        userAgent: 'Mozilla/5.0',
-        ipAddress: '203.0.113.7',
-      });
+      expect(authService.login).toHaveBeenCalledWith(
+        loginDto,
+        { userAgent: 'Mozilla/5.0', ipAddress: '203.0.113.7' },
+        true,
+      );
+      expect(devices.rememberSession).toHaveBeenCalledWith(
+        typed,
+        REFRESH.sessionId,
+      );
       expect(statusCodeOf('login')).toBe(HttpStatus.OK);
     });
 
@@ -280,6 +293,7 @@ describe('AuthController', () => {
         controller.login(loginDto, mockRequest(), typed),
       ).rejects.toBe(failure);
       expect(res.cookie).not.toHaveBeenCalled();
+      expect(devices.rememberSession).not.toHaveBeenCalled();
     });
   });
 

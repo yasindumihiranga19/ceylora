@@ -9,17 +9,21 @@ someone to confirm it on the real environment.
       application refuses to start. Implement `Mailer` and bind it in `MailModule`.
       `delivers` must be `true`, each method must reject when the provider does not
       accept the email, and neither links nor tokens may be logged.
-      Customers also need it to reset a forgotten password.
-- [ ] **Shared rate-limit storage**, if more than one instance runs. Limits are
-      counted in each process's memory.
+      Customers also need it to reset a forgotten password, and admins to sign in on a
+      new browser while someone is guessing their password. The verification email
+      must say that its link leads to choosing a password, and that it can be
+      ignored by anyone who did not register.
+- [ ] **Shared rate-limit storage**, if more than one instance runs. Limits,
+      also those on password guessing per account, are counted in each process's memory:
+      each instance would allow the full number, and a restart clears them.
 
 ## Environment
 
 - [ ] `NODE_ENV=production`. It has no default.
 - [ ] `JWT_ACCESS_SECRET` and `MFA_ENCRYPTION_KEY` are newly generated for
       production, as `.env.example` shows, and come from a secret manager.
-- [ ] `EMAIL_VERIFICATION_URL`, `ADMIN_INVITATION_URL`, `PASSWORD_RESET_URL` and
-      `CORS_ORIGINS` use HTTPS.
+- [ ] `EMAIL_VERIFICATION_URL`, `ADMIN_INVITATION_URL`, `ADMIN_SIGN_IN_LINK_URL`,
+      `PASSWORD_RESET_URL` and `CORS_ORIGINS` use HTTPS.
 - [ ] `TRUST_PROXY` lists the reverse proxies (below).
 - [ ] The server's clock is synchronized. Authenticator codes allow about 30 seconds
       of difference.
@@ -109,6 +113,7 @@ the setup, the minimum permissions and what each command needs.
 - [ ] A sixth login attempt within a minute gets 429, also with a forged
       `X-Forwarded-For`.
 - [ ] Alerts exist for `Refresh token reuse detected`, `MFA attempt limit reached`,
+      `Password attempt limit reached`,
       `Audit record lost`, every audit record whose action starts with
       `SENIOR_ADMIN_`, and any increase in 5xx answers.
 - [ ] `npm run audit:purge` follows [the retention policy](audit-logging.md#retention).

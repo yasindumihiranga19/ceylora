@@ -4,7 +4,6 @@ const valid = {
   firstName: 'Nimal',
   lastName: 'Perera',
   email: 'nimal@ceylora.example',
-  password: 'Cinnamon#2026',
   phoneNumber: '+94771234567',
 };
 
@@ -24,12 +23,11 @@ describe('registerSchema', () => {
     });
 
     it('accepts only the required fields', () => {
-      const { firstName, email, password } = valid;
+      const { firstName, email } = valid;
 
-      expect(registerSchema.parse({ firstName, email, password })).toEqual({
+      expect(registerSchema.parse({ firstName, email })).toEqual({
         firstName,
         email,
-        password,
       });
     });
 
@@ -66,21 +64,12 @@ describe('registerSchema', () => {
       expect(parsed.phoneNumber).toBeUndefined();
     });
 
-    it('keeps the password exactly as typed', () => {
-      const password = ' Cinnamon#2026 ';
-
-      expect(registerSchema.parse({ ...valid, password }).password).toBe(
-        password,
-      );
-    });
-
     it('accepts fields at their maximum length', () => {
       const result = registerSchema.safeParse({
         ...valid,
         firstName: 'a'.repeat(100),
         lastName: 'b'.repeat(100),
         phoneNumber: '1'.repeat(20),
-        password: 'Aa1!' + 'x'.repeat(124),
       });
 
       expect(result.success).toBe(true);
@@ -130,30 +119,6 @@ describe('registerSchema', () => {
     });
   });
 
-  describe('password', () => {
-    it.each([
-      [undefined, 'Password is required'],
-      ['Aa1!aaa', 'Password must be at least 8 characters'],
-      ['aaaaaa1!', 'Password must contain at least one uppercase letter'],
-      ['AAAAAA1!', 'Password must contain at least one lowercase letter'],
-      ['Aaaaaaa!', 'Password must contain at least one digit'],
-      ['Aaaaaaa1', 'Password must contain at least one special character'],
-      ['Aaaa aa1', 'Password must contain at least one special character'],
-      ['Aa1!' + 'x'.repeat(125), 'Password must be at most 128 characters'],
-    ])('rejects %j', (password, message) => {
-      expect(errorsFor({ ...valid, password }, 'password')).toEqual([message]);
-    });
-
-    it('reports every unmet rule at once', () => {
-      expect(errorsFor({ ...valid, password: 'abc' }, 'password')).toEqual([
-        'Password must be at least 8 characters',
-        'Password must contain at least one uppercase letter',
-        'Password must contain at least one digit',
-        'Password must contain at least one special character',
-      ]);
-    });
-  });
-
   describe('phoneNumber', () => {
     it('rejects more than 20 characters', () => {
       expect(
@@ -163,14 +128,15 @@ describe('registerSchema', () => {
   });
 
   describe('unknown fields', () => {
-    it.each([{ role: 'SENIOR_SUPER_ADMIN' }, { isEmailVerified: true }])(
-      'rejects %o',
-      (extra) => {
-        const result = registerSchema.safeParse({ ...valid, ...extra });
+    it.each([
+      { role: 'SENIOR_SUPER_ADMIN' },
+      { isEmailVerified: true },
+      { password: 'Cinnamon#2026' },
+    ])('rejects %o', (extra) => {
+      const result = registerSchema.safeParse({ ...valid, ...extra });
 
-        expect(result.success).toBe(false);
-        expect(result.error?.issues[0]?.code).toBe('unrecognized_keys');
-      },
-    );
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0]?.code).toBe('unrecognized_keys');
+    });
   });
 });

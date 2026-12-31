@@ -1,5 +1,4 @@
 import {
-  ConflictException,
   ForbiddenException,
   Injectable,
   InternalServerErrorException,
@@ -7,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { needsRehash, verify } from 'argon2';
+import type { RequestOrigin } from '../audit/audit-events.js';
 import { AuthProvider, Prisma, RoleName } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
@@ -18,6 +18,9 @@ import type { RegisterDto } from './dto/register.dto.js';
 import { EmailVerificationService } from './email-verification.service.js';
 import { lockUser } from './lock-user.js';
 import { hashPassword } from './password.js';
+import { PasswordAttempts } from './password-attempts.js';
+import { generateSecureToken } from './secure-token.js';
+import { RegistrationNoticeService } from './registration-notice.service.js';
 import {
   type IssuedRefreshToken,
   type SessionMetadata,
@@ -30,7 +33,10 @@ export const INVALID_CREDENTIALS = 'Invalid email or password';
 export const INVALID_SESSION = 'Invalid or expired session';
 export const EMAIL_NOT_VERIFIED = 'EMAIL_NOT_VERIFIED';
 
-/** Only for someone who has proved they know the password. */
+/**
+ * For admin sign-in only. Customers get the generic refusal, so that sign-in
+ * never describes an account.
+ */
 export const emailNotVerified = () =>
   new ForbiddenException({
     statusCode: 403,
@@ -64,33 +70,11 @@ export interface AuthResult<TBody> {
   refresh: IssuedRefreshToken;
 }
 
-/** What registration returns: no password hash, tokens or internal flags. */
-export interface RegisteredUser {
-  id: string;
-  firstName: string;
-  lastName: string | null;
-  email: string;
-  phoneNumber: string | null;
-  isEmailVerified: boolean;
-  role: RoleName;
-  createdAt: Date;
-}
-
 /** An EMAIL account whose password has just been checked. */
 export interface PasswordAccount {
   id: string;
   passwordHash: string;
 }
-
-const safeUserFields = {
-  id: true,
-  firstName: true,
-  lastName: true,
-  email: true,
-  phoneNumber: true,
-  isEmailVerified: true,
-  createdAt: true,
-} as const satisfies Prisma.UserSelect;
 
 @Injectable()
 export class AuthService {
@@ -104,14 +88,41 @@ export class AuthService {
     private readonly emailVerification: EmailVerificationService,
     private readonly sessions: SessionService,
     private readonly tokens: TokenService,
+    private readonly registrationNotice: RegistrationNoticeService,
+    private readonly attempts: PasswordAttempts,
   ) {}
 
   /**
    * Authenticates a customer by email and password and starts a session.
-   * Credentials are checked first; account state is only disclosed to someone
-   * who has proved they know the password.
+   * Every refusal looks the same, whatever the account's state.
    */
-  async login(
+  login(
+    dto: LoginDto,
+    metadata: SessionMetadata,
+    knownDevice = false,
+  ): Promise<AuthResult<LoginResponse>> {
+    return this.limitSignIn(dto, knownDevice, () =>
+      this.authenticate(dto, metadata),
+    );
+  }
+
+  /**
+   * Every sign-in that checks a password, customer or admin, must go through
+   * here: it limits guessing per address, whether or not an account exists.
+   */
+  limitSignIn<T>(
+    { email }: LoginDto,
+    knownDevice: boolean,
+    check: () => Promise<T>,
+  ): Promise<T> {
+    return this.attempts.guard(
+      knownDevice ? 'known device login' : 'login',
+      email,
+      check,
+    );
+  }
+
+  private async authenticate(
     dto: LoginDto,
     metadata: SessionMetadata,
   ): Promise<AuthResult<LoginResponse>> {
@@ -121,9 +132,8 @@ export class AuthService {
     switch (checkCustomerEligibility(user)) {
       case 'inactive':
       case 'not_customer':
-        throw new UnauthorizedException(INVALID_CREDENTIALS);
       case 'unverified':
-        throw emailNotVerified();
+        throw new UnauthorizedException(INVALID_CREDENTIALS);
       case 'eligible':
         break;
     }
@@ -192,7 +202,8 @@ export class AuthService {
 
   /**
    * Finds the user behind an email and password, or null for any failure.
-   * Says nothing about whether they may sign in: the caller must check that.
+   * Says nothing about whether they may sign in: the caller must check that,
+   * and must limit attempts (PasswordAttempts).
    */
   async verifyCredentials(dto: LoginDto) {
     // The DTO has already trimmed and lowercased the email.
@@ -287,41 +298,69 @@ export class AuthService {
   }
 
   /**
-   * Registers a customer with email and password. The user, its EMAIL account,
-   * its CUSTOMER role and its first verification token are created in one
-   * transaction: all or nothing. The verification email is sent afterwards.
+   * Registers a customer. The account has no usable password until the owner of
+   * the address chooses one through the emailed link.
+   *
+   * Every address costs the same two lookups before the answer; what differs
+   * happens afterwards, so neither the answer nor its timing shows whether the
+   * account exists.
    */
-  async register(dto: RegisterDto): Promise<RegisteredUser> {
-    // Hashed before the transaction so the slow hash never holds it open.
-    const passwordHash = await hashPassword(dto.password);
-
-    const { user, verificationToken } = await this.createCustomer(
-      dto,
-      passwordHash,
-    );
-
-    // Only after commit: an email is never sent for a rolled-back account.
-    await this.emailVerification.sendVerificationEmail(user, verificationToken);
-
-    return user;
+  async register(dto: RegisterDto, origin: RequestOrigin): Promise<void> {
+    const role = await this.prisma.role.findUnique({
+      where: { name: RoleName.CUSTOMER },
+      select: { id: true },
+    });
+    if (!role) {
+      this.logger.error('CUSTOMER role is missing from the roles table');
+      throw new InternalServerErrorException();
+    }
+    // The DTO has already trimmed and lowercased the email.
+    const existing = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+      select: { id: true },
+    });
+    void this.completeRegistration(dto, role.id, existing !== null, origin);
   }
 
-  private async createCustomer(
+  /** Runs after the response, so it must never reject. */
+  private async completeRegistration(
     dto: RegisterDto,
-    passwordHash: string,
-  ): Promise<{ user: RegisteredUser; verificationToken: string }> {
+    roleId: string,
+    taken: boolean,
+    origin: RequestOrigin,
+  ): Promise<void> {
+    try {
+      const created = taken ? null : await this.createCustomer(dto, roleId);
+      // An existing account is never changed: its owner is only told.
+      if (!created) {
+        await this.registrationNotice.notify(dto.email, origin);
+        return;
+      }
+      // Only after commit: an email is never sent for a rolled-back account.
+      await this.emailVerification.sendVerificationEmail(
+        created.user,
+        created.verificationToken,
+      );
+    } catch (error) {
+      // Only the error's name and code: its message can quote the address.
+      const { name, code } = (error ?? {}) as { name?: string; code?: string };
+      this.logger.error(
+        `Registration failed: ${name ?? 'unknown error'}, code ${code ?? 'none'}`,
+      );
+    }
+  }
+
+  /**
+   * Creates the user, its EMAIL account, its CUSTOMER role and its first
+   * verification token in one transaction: all or nothing. Null if the address
+   * was taken in the meantime.
+   */
+  private async createCustomer(dto: RegisterDto, roleId: string) {
+    // The database requires a hash, so it gets one of a secret nobody keeps.
+    // Hashed before the transaction so the slow hash never holds it open.
+    const passwordHash = await hashPassword(generateSecureToken());
     try {
       return await this.prisma.$transaction(async (tx) => {
-        const role = await tx.role.findUnique({
-          where: { name: RoleName.CUSTOMER },
-          select: { id: true },
-        });
-        if (!role) {
-          this.logger.error('CUSTOMER role is missing from the roles table');
-          throw new InternalServerErrorException();
-        }
-
-        // The DTO has already trimmed and lowercased the email.
         const user = await tx.user.create({
           data: {
             firstName: dto.firstName,
@@ -329,7 +368,7 @@ export class AuthService {
             email: dto.email,
             phoneNumber: dto.phoneNumber,
           },
-          select: safeUserFields,
+          select: { id: true, email: true },
         });
 
         await tx.authAccount.create({
@@ -343,7 +382,7 @@ export class AuthService {
         });
 
         await tx.userRole.create({
-          data: { userId: user.id, roleId: role.id },
+          data: { userId: user.id, roleId },
         });
 
         const verificationToken = await this.emailVerification.issueToken(
@@ -351,10 +390,7 @@ export class AuthService {
           user.id,
         );
 
-        return {
-          user: { ...user, role: RoleName.CUSTOMER },
-          verificationToken,
-        };
+        return { user, verificationToken };
       });
     } catch (error) {
       // Only users.email can realistically collide; every other unique value
@@ -363,9 +399,7 @@ export class AuthService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        throw new ConflictException(
-          'An account with this email already exists',
-        );
+        return null;
       }
       throw error;
     }

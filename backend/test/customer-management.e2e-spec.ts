@@ -35,6 +35,8 @@ const capturingMailer: Mailer = {
     return Promise.resolve();
   },
   delivers: true,
+  sendRegistrationNotice: () => Promise.resolve(),
+  sendAdminSignInLink: () => Promise.resolve(),
   sendEmailVerification: () => Promise.resolve(),
   sendAdminInvitation: () => Promise.resolve(),
   sendPasswordReset: (message) => {

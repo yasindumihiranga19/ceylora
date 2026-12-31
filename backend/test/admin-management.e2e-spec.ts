@@ -25,6 +25,8 @@ const PASSWORD = 'Cinnamon#2026';
 const sent: AdminInvitationMessage[] = [];
 const capturingMailer: Mailer = {
   delivers: true,
+  sendRegistrationNotice: () => Promise.resolve(),
+  sendAdminSignInLink: () => Promise.resolve(),
   sendEmailVerification: () => Promise.resolve(),
   sendPasswordReset: () => Promise.resolve(),
   sendPasswordChanged: () => Promise.resolve(),

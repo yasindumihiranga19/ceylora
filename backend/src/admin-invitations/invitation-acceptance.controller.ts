@@ -14,6 +14,7 @@ import type { Request, Response } from 'express';
 import type { ActivationResponse } from '../admin-auth/admin-login.service.js';
 import { metadataOf, respondWithSession } from '../admin-auth/http-session.js';
 import type { MfaSetup } from '../admin-auth/mfa.service.js';
+import { KnownDevices } from '../auth/known-devices.js';
 import { INVITATION_ACCEPT_THROTTLE } from '../auth/throttling.js';
 import { Public } from '../authorization/access.decorators.js';
 import {
@@ -37,7 +38,10 @@ import {
 @UseGuards(ThrottlerGuard)
 @Throttle(INVITATION_ACCEPT_THROTTLE)
 export class InvitationAcceptanceController {
-  constructor(private readonly acceptance: InvitationAcceptanceService) {}
+  constructor(
+    private readonly acceptance: InvitationAcceptanceService,
+    private readonly devices: KnownDevices,
+  ) {}
 
   @Public()
   @Post('validate')
@@ -72,6 +76,7 @@ export class InvitationAcceptanceController {
   ): Promise<ActivationResponse> {
     return respondWithSession(
       res,
+      this.devices,
       await this.acceptance.activate(dto.token, dto.code, metadataOf(req)),
     );
   }

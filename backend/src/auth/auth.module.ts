@@ -9,7 +9,10 @@ import { AuthService } from './auth.service.js';
 import { AuthController } from './auth.controller.js';
 import { CustomerPasswordService } from './customer-password.service.js';
 import { EmailVerificationService } from './email-verification.service.js';
+import { KnownDevices } from './known-devices.js';
+import { PasswordAttempts } from './password-attempts.js';
 import { PasswordResetController } from './password-reset.controller.js';
+import { RegistrationNoticeService } from './registration-notice.service.js';
 import { SessionService } from './session.service.js';
 import { throttlerOptions } from './throttling.js';
 import { jwtModuleOptions, TokenService } from './token.service.js';
@@ -29,10 +32,20 @@ import { jwtModuleOptions, TokenService } from './token.service.js';
     AuthService,
     CustomerPasswordService,
     EmailVerificationService,
+    KnownDevices,
+    PasswordAttempts,
+    RegistrationNoticeService,
     SessionService,
     TokenService,
   ],
-  exports: [AuthService, CustomerPasswordService, SessionService, TokenService],
+  exports: [
+    AuthService,
+    CustomerPasswordService,
+    KnownDevices,
+    PasswordAttempts,
+    SessionService,
+    TokenService,
+  ],
   controllers: [AuthController, PasswordResetController],
 })
 export class AuthModule {}

@@ -30,6 +30,7 @@ import {
   type VerifyEmailDto,
 } from './dto/verify-email.dto.js';
 import { EmailVerificationService } from './email-verification.service.js';
+import { KnownDevices } from './known-devices.js';
 import {
   clearRefreshCookie,
   readRefreshCookie,
@@ -49,6 +50,8 @@ export interface MessageResponse {
 
 export const EMAIL_VERIFIED_MESSAGE = 'Email verified successfully';
 // Identical whether or not the email exists, so accounts cannot be probed.
+export const REGISTRATION_ACCEPTED_MESSAGE =
+  'Check your email to continue. If you already have an account, sign in or reset your password';
 export const RESEND_VERIFICATION_MESSAGE =
   'If this email belongs to an account awaiting verification, a new verification link has been sent';
 
@@ -59,14 +62,23 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly emailVerification: EmailVerificationService,
+    private readonly devices: KnownDevices,
   ) {}
 
   @Public()
   @Post('register')
+  @HttpCode(HttpStatus.ACCEPTED)
   @UseGuards(ThrottlerGuard)
   @Throttle(REGISTER_THROTTLE)
-  register(@Body({ schema: registerSchema }) dto: RegisterDto) {
-    return this.authService.register(dto);
+  async register(
+    @Body({ schema: registerSchema }) dto: RegisterDto,
+    @Req() req: Request,
+  ): Promise<MessageResponse> {
+    await this.authService.register(dto, {
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
+    });
+    return { message: REGISTRATION_ACCEPTED_MESSAGE };
   }
 
   @Public()
@@ -76,8 +88,14 @@ export class AuthController {
   @Throttle(VERIFY_EMAIL_THROTTLE)
   async verifyEmail(
     @Body({ schema: verifyEmailSchema }) dto: VerifyEmailDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<MessageResponse> {
-    await this.emailVerification.verify(dto.token);
+    const email = await this.emailVerification.verify(dto, {
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
+    });
+    await this.devices.rememberOwner(res, email);
     return { message: EMAIL_VERIFIED_MESSAGE };
   }
 
@@ -105,11 +123,13 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<LoginResponse> {
-    const { body, refresh } = await this.authService.login(dto, {
-      userAgent: req.get('user-agent'),
-      ipAddress: req.ip,
-    });
+    const { body, refresh } = await this.authService.login(
+      dto,
+      { userAgent: req.get('user-agent'), ipAddress: req.ip },
+      await this.devices.isKnown(req, dto.email),
+    );
     setRefreshCookie(res, refresh.token, refresh.expiresAt);
+    await this.devices.rememberSession(res, refresh.sessionId);
     return body;
   }
 

@@ -48,6 +48,7 @@ const MODELS: Record<string, Model> = {
     key: ['id'],
     unique: [{ fields: ['userId', 'provider'] }],
     defaults: id,
+    relations: { user: ofUser },
   },
   session: { key: ['id'], defaults: id, relations: { user: ofUser } },
   adminSession: { key: ['sessionId'] },
@@ -165,6 +166,11 @@ export class InMemoryPrisma {
         return this.related(name, field, row).some((r) =>
           this.matches(relation.model, r, condition),
         );
+      }
+      if (isPlain(wanted) && 'path' in wanted) {
+        const [key, ...deeper] = wanted.path as string[];
+        if (deeper.length > 0) throw new Error('Unsupported: nested path');
+        return (row[field] as Row)[key] === wanted.equals;
       }
       const value = comparable(row[field] ?? null) as any;
       if (!isPlain(wanted)) return value === comparable(wanted);

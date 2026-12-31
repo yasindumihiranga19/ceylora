@@ -7,13 +7,14 @@ import { AuthProvider, type Prisma } from '../generated/prisma/client.js';
 import { Mailer } from '../mail/mailer.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuthService } from './auth.service.js';
-import { isCustomer } from './customer-eligibility.js';
+import { canResetPassword } from './customer-eligibility.js';
 import type {
   ChangePasswordDto,
   ResetPasswordDto,
 } from './dto/password.dto.js';
 import { lockUser } from './lock-user.js';
 import { hashPassword } from './password.js';
+import { PasswordAttempts } from './password-attempts.js';
 import {
   buildTokenUrl,
   generateSecureToken,
@@ -34,7 +35,6 @@ export const INVALID_RESET_LINK = 'Invalid or expired password reset link';
 interface ResetRecipient {
   id: string;
   email: string;
-  firstName: string;
 }
 
 interface IssuedLink {
@@ -43,16 +43,6 @@ interface IssuedLink {
   expiresAt: Date;
   createdAt: Date;
 }
-
-/**
- * Active customers with a password. Not admins, who also have MFA. Unverified
- * customers may: whoever registered the address first may not own it.
- */
-const canResetPassword = {
-  isActive: true,
-  ...isCustomer,
-  accounts: { some: { provider: AuthProvider.EMAIL } },
-} satisfies Prisma.UserWhereInput;
 
 /** Changing a customer's password, with the current one or an emailed link. */
 @Injectable()
@@ -66,6 +56,7 @@ export class CustomerPasswordService {
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
     private readonly mailer: Mailer,
+    private readonly attempts: PasswordAttempts,
     config: ConfigService<Env, true>,
   ) {
     this.resetPageUrl = config.get('PASSWORD_RESET_URL', { infer: true });
@@ -79,7 +70,7 @@ export class CustomerPasswordService {
   async requestReset(email: string, origin: RequestOrigin): Promise<void> {
     const user = await this.prisma.user.findFirst({
       where: { email, ...canResetPassword },
-      select: { id: true, email: true, firstName: true },
+      select: { id: true, email: true },
     });
     if (user) void this.sendResetLink(user, origin);
   }
@@ -113,7 +104,6 @@ export class CustomerPasswordService {
     try {
       await this.mailer.sendPasswordReset({
         to: user.email,
-        firstName: user.firstName,
         resetUrl: buildTokenUrl(this.resetPageUrl, token),
         expiresAt,
       });
@@ -202,12 +192,13 @@ export class CustomerPasswordService {
   /**
    * Consumes a link, sets the password and ends every session, atomically.
    * Unknown, expired, used and ineligible tokens all fail the same way.
+   * Returns the account's address.
    */
   async reset(
     { token: rawToken, password }: ResetPasswordDto,
     origin: RequestOrigin,
     now = new Date(),
-  ): Promise<void> {
+  ): Promise<string> {
     const usable = {
       tokenHash: hashSecureToken(rawToken),
       usedAt: null,
@@ -239,6 +230,11 @@ export class CustomerPasswordService {
         data: { isEmailVerified: true },
         select: { email: true },
       });
+      // Likewise any verification link still in that mailbox.
+      await tx.emailVerificationToken.updateMany({
+        where: { userId, usedAt: null },
+        data: { usedAt: now },
+      });
       const sessionsRevoked = await this.replacePassword(
         tx,
         userId,
@@ -254,17 +250,32 @@ export class CustomerPasswordService {
       });
       return user.email;
     });
+    this.attempts.forget('login', email);
+    this.attempts.forget('known device login', email);
+    this.attempts.forget('password change', userId);
     void this.sendChangedNotice(userId, email, now);
+    return email;
   }
 
   /**
    * Changes the password of the signed-in customer and ends every session,
-   * this one included: a stolen session must not survive the change.
+   * this one included: a stolen session must not survive the change. Wrong
+   * current passwords are limited: that session could be used to guess it.
    */
-  async change(
-    { currentPassword, newPassword }: ChangePasswordDto,
+  change(
+    dto: ChangePasswordDto,
     actor: AuditActor,
     now = new Date(),
+  ): Promise<void> {
+    return this.attempts.guard('password change', actor.userId, () =>
+      this.changeIfCorrect(dto, actor, now),
+    );
+  }
+
+  private async changeIfCorrect(
+    { currentPassword, newPassword }: ChangePasswordDto,
+    actor: AuditActor,
+    now: Date,
   ): Promise<void> {
     const { userId } = actor;
     const { email } = await this.prisma.user.findUniqueOrThrow({

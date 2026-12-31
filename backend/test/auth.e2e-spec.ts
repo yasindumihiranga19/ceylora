@@ -5,10 +5,19 @@ import { argon2id, hash } from 'argon2';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { configureApp } from './../src/app.setup.js';
+import { AuthService } from './../src/auth/auth.service.js';
+import { EmailVerificationService } from './../src/auth/email-verification.service.js';
 import { REFRESH_COOKIE_NAME } from './../src/auth/refresh-cookie.js';
-import { hashSecureToken } from './../src/auth/secure-token.js';
+import {
+  generateSecureToken,
+  hashSecureToken,
+} from './../src/auth/secure-token.js';
 import { TokenService } from './../src/auth/token.service.js';
-import { type EmailVerificationMessage, Mailer } from './../src/mail/mailer.js';
+import {
+  type EmailVerificationMessage,
+  Mailer,
+  type PasswordResetMessage,
+} from './../src/mail/mailer.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 
 // Every user these tests create uses this domain, so cleanup is precise.
@@ -20,10 +29,20 @@ const ADMIN_ROLES = ['SENIOR_SUPER_ADMIN', 'JUNIOR_SUPER_ADMIN'] as const;
 
 /** Captures verification emails instead of sending them. */
 const sentEmails: EmailVerificationMessage[] = [];
+const sentNotices: string[] = [];
+const sentResets: PasswordResetMessage[] = [];
 const capturingMailer: Mailer = {
   delivers: true,
+  sendAdminSignInLink: () => Promise.resolve(),
+  sendRegistrationNotice: (message) => {
+    sentNotices.push(message.to);
+    return Promise.resolve();
+  },
   sendAdminInvitation: () => Promise.resolve(),
-  sendPasswordReset: () => Promise.resolve(),
+  sendPasswordReset: (message) => {
+    sentResets.push(message);
+    return Promise.resolve();
+  },
   sendPasswordChanged: () => Promise.resolve(),
   sendEmailVerification: (message) => {
     sentEmails.push(message);
@@ -51,6 +70,9 @@ const refreshTokenFrom = (response: request.Response): string => {
   if (!line) throw new Error('No refresh cookie was set');
   return decodeURIComponent(line.split(';')[0].split('=').slice(1).join('='));
 };
+
+/** The token in the fragment of an emailed link. */
+const tokenIn = (url: string) => new URL(url).hash.slice('#token='.length);
 
 const cookieHeader = (token: string) => `${REFRESH_COOKIE_NAME}=${token}`;
 
@@ -82,6 +104,17 @@ describe('Customer authentication (e2e)', () => {
   const deleteTestUsers = () =>
     prisma.user.deleteMany({ where: { email: { endsWith: `@${DOMAIN}` } } });
 
+  /** Waits for the newest verification link sent to an address. */
+  const linkFor = (email: string) =>
+    vi.waitFor(() => {
+      const message = sentEmails.filter((m) => m.to === email).at(-1);
+      if (!message) throw new Error(`No verification email for ${email}`);
+      return tokenIn(message.verificationUrl);
+    });
+
+  const verifyEmail = (token: string, password = PASSWORD) =>
+    http().post('/api/auth/verify-email').send({ token, password });
+
   /** Registers a customer and, unless told otherwise, verifies the email. */
   async function createCustomer(
     label: string,
@@ -90,17 +123,10 @@ describe('Customer authentication (e2e)', () => {
     const email = uniqueEmail(label);
     await http()
       .post('/api/auth/register')
-      .send({ firstName: 'E2E', email, password: PASSWORD })
-      .expect(201);
-
-    if (verify) {
-      const message = sentEmails.filter((m) => m.to === email).at(-1);
-      if (!message) throw new Error(`No verification email for ${email}`);
-      const token = new URL(message.verificationUrl).hash.slice(
-        '#token='.length,
-      );
-      await http().post('/api/auth/verify-email').send({ token }).expect(200);
-    }
+      .send({ firstName: 'E2E', email })
+      .expect(202);
+    const token = await linkFor(email);
+    if (verify) await verifyEmail(token).expect(200);
     return email;
   }
 
@@ -236,17 +262,13 @@ describe('Customer authentication (e2e)', () => {
       expect(refreshSetCookie(wrongPassword)).toBeUndefined();
     });
 
-    it('rejects an unverified customer with 403 EMAIL_NOT_VERIFIED', async () => {
+    it('answers an unverified customer exactly like an unknown email', async () => {
       const email = await createCustomer('unverified', { verify: false });
 
-      const response = await login(email).expect(403);
+      const response = await login(email).expect(401);
+      const unknown = await login(uniqueEmail('nobody')).expect(401);
 
-      expect(response.body).toEqual({
-        statusCode: 403,
-        error: 'Forbidden',
-        code: 'EMAIL_NOT_VERIFIED',
-        message: 'Email address has not been verified',
-      });
+      expect(response.body).toEqual(unknown.body);
       expect(refreshSetCookie(response)).toBeUndefined();
     });
 
@@ -305,6 +327,450 @@ describe('Customer authentication (e2e)', () => {
           role: 'SENIOR_SUPER_ADMIN',
         })
         .expect(400);
+    });
+  });
+
+  describe('registration does not reveal accounts', () => {
+    const ACCEPTED = {
+      message:
+        'Check your email to continue. If you already have an account, sign in or reset your password',
+    };
+    const OTHER_PASSWORD = 'Cardamom#2026';
+
+    const register = (email: string) =>
+      http()
+        .post('/api/auth/register')
+        .send({ firstName: 'Other', lastName: 'Person', email });
+
+    /** Everything stored about an address, to show that nothing changed. */
+    const stored = (email: string) =>
+      prisma.user.findMany({
+        where: { email },
+        include: {
+          accounts: true,
+          roles: true,
+          emailVerificationTokens: true,
+          sessions: true,
+        },
+      });
+
+    /** Runs registrations and waits for the work that follows the responses. */
+    async function settled<T>(run: () => Promise<T>): Promise<T> {
+      const service = app.get(AuthService) as unknown as {
+        completeRegistration: () => Promise<void>;
+      };
+      const background = vi.spyOn(service, 'completeRegistration');
+      try {
+        const result = await run();
+        await Promise.all(background.mock.results.map((r) => r.value));
+        return result;
+      } finally {
+        background.mockRestore();
+      }
+    }
+
+    const noticesTo = (email: string) =>
+      sentNotices.filter((to) => to === email).length;
+
+    it.each([
+      ['verified', true],
+      ['unverified', false],
+    ])(
+      'answers a %s existing address like a new one and changes nothing',
+      async (_case, verify) => {
+        const email = await createCustomer('taken', { verify });
+        const before = await stored(email);
+        const emailsBefore = sentEmails.length;
+
+        const existing = await settled(() =>
+          register(`  ${email.toUpperCase()} `),
+        );
+        const fresh = await settled(() => register(uniqueEmail('fresh')));
+
+        expect([existing.status, fresh.status]).toEqual([202, 202]);
+        expect(existing.body).toEqual(ACCEPTED);
+        expect(fresh.body).toEqual(ACCEPTED);
+        expect(existing.headers['content-type']).toBe(
+          fresh.headers['content-type'],
+        );
+        expect(existing.headers['content-length']).toBe(
+          fresh.headers['content-length'],
+        );
+        expect(setCookies(existing)).toEqual([]);
+        expect(await stored(email)).toEqual(before);
+        // Only the new address got a verification link.
+        expect(sentEmails).toHaveLength(emailsBefore + 1);
+        expect(noticesTo(email)).toBe(1);
+      },
+    );
+
+    it('gives the same sign-in answer after registering a new or a taken address', async () => {
+      const taken = await createCustomer('probe');
+      const fresh = uniqueEmail('probe-fresh');
+      await settled(async () => {
+        await register(taken).expect(202);
+        await register(fresh).expect(202);
+      });
+
+      const forTaken = await login(taken, OTHER_PASSWORD).expect(401);
+      const forFresh = await login(fresh, OTHER_PASSWORD).expect(401);
+
+      expect(forTaken.body).toEqual(forFresh.body);
+      await login(taken).expect(200);
+    });
+
+    it('notifies an owner at most once a day', async () => {
+      const email = await createCustomer('repeat');
+
+      for (let i = 0; i < 3; i++) {
+        await settled(() => register(email).expect(202));
+      }
+
+      expect(noticesTo(email)).toBe(1);
+    });
+
+    it('creates one account and sends one notice for simultaneous requests', async () => {
+      const email = uniqueEmail('race');
+
+      const responses = await settled(() =>
+        Promise.all(Array.from({ length: 5 }, () => register(email))),
+      );
+
+      expect(responses.map((r) => r.status)).toEqual(Array(5).fill(202));
+      for (const response of responses) {
+        expect(response.body).toEqual(ACCEPTED);
+      }
+      const users = await stored(email);
+      expect(users).toHaveLength(1);
+      expect(users[0].accounts).toHaveLength(1);
+      expect(users[0].roles).toHaveLength(1);
+      expect(sentEmails.filter((m) => m.to === email)).toHaveLength(1);
+      expect(noticesTo(email)).toBe(1);
+    });
+  });
+
+  describe('the owner of the address chooses the password', () => {
+    const ATTACKER_PASSWORD = 'Attacker#2026';
+    const OWNER_PASSWORD = 'Cardamom#2026';
+    const INVALID = 'Invalid or expired verification link';
+
+    const storedHash = async (email: string) => {
+      const user = await prisma.user.findUniqueOrThrow({
+        where: { email },
+        include: { accounts: true },
+      });
+      return user.accounts[0].passwordHash;
+    };
+
+    /**
+     * An unverified account holding a password someone else chose, as the
+     * earlier registration flow left them.
+     */
+    async function legacyPending(label: string) {
+      const email = await createCustomer(label, { verify: false });
+      const { id } = await prisma.user.findUniqueOrThrow({ where: { email } });
+      await prisma.authAccount.updateMany({
+        where: { userId: id },
+        data: {
+          passwordHash: await hash(ATTACKER_PASSWORD, { type: argon2id }),
+        },
+      });
+      return { email, id, token: await linkFor(email) };
+    }
+
+    /** A live link for any account, which the API would not normally issue. */
+    async function plantedToken(email: string) {
+      const { id } = await prisma.user.findUniqueOrThrow({ where: { email } });
+      const token = generateSecureToken();
+      await prisma.emailVerificationToken.create({
+        data: {
+          userId: id,
+          tokenHash: hashSecureToken(token),
+          expiresAt: new Date(Date.now() + DAY_MS),
+        },
+      });
+      return token;
+    }
+
+    it('refuses a password at registration', async () => {
+      const email = uniqueEmail('chosen');
+
+      await http()
+        .post('/api/auth/register')
+        .send({ firstName: 'E2E', email, password: ATTACKER_PASSWORD })
+        .expect(400);
+      expect(await prisma.user.count({ where: { email } })).toBe(0);
+    });
+
+    it('gives the victim, not the registrant, the account', async () => {
+      // The attacker registers the victim's address; the victim gets the link.
+      const email = await createCustomer('victim', { verify: false });
+      await login(email, ATTACKER_PASSWORD).expect(401);
+
+      await verifyEmail(await linkFor(email), OWNER_PASSWORD).expect(200);
+
+      await login(email, ATTACKER_PASSWORD).expect(401);
+      await login(email, OWNER_PASSWORD).expect(200);
+      expect(await storedHash(email)).toMatch(/^\$argon2id\$/);
+    });
+
+    it('overwrites a password set before verification', async () => {
+      const { email, token } = await legacyPending('legacy');
+      await login(email, ATTACKER_PASSWORD).expect(401);
+
+      await verifyEmail(token, OWNER_PASSWORD).expect(200);
+
+      await login(email, ATTACKER_PASSWORD).expect(401);
+      await login(email, OWNER_PASSWORD).expect(200);
+    });
+
+    it('keeps the link usable after a password that is too weak', async () => {
+      const email = await createCustomer('weak', { verify: false });
+      const token = await linkFor(email);
+
+      await verifyEmail(token, 'weak').expect(400);
+      await http().post('/api/auth/verify-email').send({ token }).expect(400);
+      await verifyEmail(token).expect(200);
+    });
+
+    it('records the verification without the token or password', async () => {
+      const email = await createCustomer('audited');
+      const { id } = await prisma.user.findUniqueOrThrow({ where: { email } });
+
+      const records = await prisma.auditLog.findMany({
+        where: { targetId: id, action: 'CUSTOMER_EMAIL_VERIFIED' },
+      });
+
+      expect(records).toHaveLength(1);
+      expect(records[0].metadata).toEqual({});
+      expect(records[0].actorUserId).toBeNull();
+    });
+
+    it('refuses a replayed link', async () => {
+      const email = await createCustomer('replay', { verify: false });
+      const token = await linkFor(email);
+      await verifyEmail(token, OWNER_PASSWORD).expect(200);
+      const before = await storedHash(email);
+
+      const replay = await verifyEmail(token, ATTACKER_PASSWORD).expect(400);
+
+      expect((replay.body as { message: string }).message).toBe(INVALID);
+      expect(await storedHash(email)).toBe(before);
+    });
+
+    it('refuses an expired link and leaves the account unusable', async () => {
+      const { email, id, token } = await legacyPending('expired');
+      await prisma.emailVerificationToken.updateMany({
+        where: { userId: id },
+        data: { expiresAt: new Date(Date.now() - 1000) },
+      });
+      const before = await storedHash(email);
+
+      await verifyEmail(token, OWNER_PASSWORD).expect(400);
+
+      expect(await storedHash(email)).toBe(before);
+      await login(email, OWNER_PASSWORD).expect(401);
+    });
+
+    it('lets only one of several simultaneous verifications choose the password', async () => {
+      const email = await createCustomer('verify-race', { verify: false });
+      const token = await linkFor(email);
+      const passwords = [1, 2, 3, 4].map((n) => `Cardamom#202${n}`);
+
+      const responses = await Promise.all(
+        passwords.map((password) => verifyEmail(token, password)),
+      );
+
+      const statuses = responses.map((r) => r.status);
+      expect(statuses.filter((s) => s === 200)).toHaveLength(1);
+      expect(statuses.filter((s) => s === 400)).toHaveLength(3);
+      for (const [i, password] of passwords.entries()) {
+        await login(email, password).expect(statuses[i] === 200 ? 200 : 401);
+      }
+    });
+
+    it.each([
+      ['a verified customer', async () => createCustomer('owned')],
+      [
+        'a disabled account',
+        async () => {
+          const email = await createCustomer('frozen', { verify: false });
+          await prisma.user.update({
+            where: { email },
+            data: { isActive: false },
+          });
+          return email;
+        },
+      ],
+      [
+        'an unverified admin',
+        async () => {
+          const email = await createCustomer('promoted', { verify: false });
+          const role = await prisma.role.findUniqueOrThrow({
+            where: { name: 'JUNIOR_SUPER_ADMIN' },
+          });
+          await prisma.userRole.updateMany({
+            where: { user: { email } },
+            data: { roleId: role.id },
+          });
+          return email;
+        },
+      ],
+    ])('cannot change the password of %s', async (_case, arrange) => {
+      const email = await arrange();
+      const token = await plantedToken(email);
+      const before = await storedHash(email);
+
+      await verifyEmail(token, ATTACKER_PASSWORD).expect(400);
+
+      expect(await storedHash(email)).toBe(before);
+    });
+
+    /** Requests another link and waits for the work after the response. */
+    async function resend(email: string, times = 1) {
+      const service = app.get(EmailVerificationService) as unknown as {
+        sendNewLink: () => Promise<void>;
+      };
+      const background = vi.spyOn(service, 'sendNewLink');
+      try {
+        const responses = await Promise.all(
+          Array.from({ length: times }, () =>
+            http().post('/api/auth/resend-verification').send({ email }),
+          ),
+        );
+        await Promise.all(background.mock.results.map((r) => r.value));
+        return responses;
+      } finally {
+        background.mockRestore();
+      }
+    }
+
+    /** As if every link so far had been issued two minutes earlier. */
+    async function passCooldown(email: string) {
+      const tokens = await prisma.emailVerificationToken.findMany({
+        where: { user: { email } },
+      });
+      for (const { id, createdAt } of tokens) {
+        await prisma.emailVerificationToken.update({
+          where: { id },
+          data: { createdAt: new Date(createdAt.getTime() - 2 * 60 * 1000) },
+        });
+      }
+    }
+
+    const linksTo = (email: string) =>
+      sentEmails
+        .filter((m) => m.to === email)
+        .map((m) => tokenIn(m.verificationUrl));
+
+    it('cannot be used to break the link the owner already has', async () => {
+      const email = await createCustomer('flooded', { verify: false });
+      const first = await linkFor(email);
+
+      for (let i = 0; i < 8; i++) {
+        await passCooldown(email);
+        await resend(email);
+      }
+
+      expect(linksTo(email)).toHaveLength(5);
+      await verifyEmail(first, OWNER_PASSWORD).expect(200);
+      await login(email, OWNER_PASSWORD).expect(200);
+    });
+
+    it('gives a new working link, and using one spends all of them', async () => {
+      const email = await createCustomer('resent', { verify: false });
+      await linkFor(email);
+      await passCooldown(email);
+
+      await resend(email);
+      const [first, second] = linksTo(email);
+
+      expect(second).not.toBe(first);
+      await verifyEmail(second, OWNER_PASSWORD).expect(200);
+      await verifyEmail(first, ATTACKER_PASSWORD).expect(400);
+    });
+
+    it('sends one email for simultaneous resends', async () => {
+      const email = await createCustomer('resend-race', { verify: false });
+      await linkFor(email);
+      await passCooldown(email);
+
+      const responses = await resend(email, 6);
+
+      expect(responses.map((r) => r.status)).toEqual(Array(6).fill(202));
+      expect(linksTo(email)).toHaveLength(2);
+    });
+
+    it('lets only one of two different live links set the password', async () => {
+      const email = await createCustomer('two-links', { verify: false });
+      await linkFor(email);
+      await passCooldown(email);
+      await resend(email);
+
+      const passwords = ['Cardamom#2027', 'Cardamom#2028'];
+      const responses = await Promise.all(
+        linksTo(email).map((token, i) => verifyEmail(token, passwords[i])),
+      );
+
+      expect(responses.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+        200, 400,
+      ]);
+    });
+
+    it('answers a limited account like an unknown address', async () => {
+      const email = await createCustomer('limited', { verify: false });
+      await linkFor(email);
+
+      const [limited] = await resend(email); // within the cooldown
+      const [unknown] = await resend(uniqueEmail('nobody'));
+
+      expect([limited.status, unknown.status]).toEqual([202, 202]);
+      expect(limited.body).toEqual(unknown.body);
+    });
+
+    it('never puts the registered name into an email', async () => {
+      const email = uniqueEmail('named');
+      const name = '<a href="https://evil.example">Claim your prize</a>';
+      await http()
+        .post('/api/auth/register')
+        .send({ firstName: name, lastName: 'Evil', email })
+        .expect(202);
+      await linkFor(email);
+      await http()
+        .post('/api/auth/forgot-password')
+        .send({ email })
+        .expect(202);
+
+      const reset = await vi.waitFor(() => {
+        const message = sentResets.find((m) => m.to === email);
+        if (!message) throw new Error('No reset email');
+        return message;
+      });
+      const verification = sentEmails.find((m) => m.to === email);
+      expect(JSON.stringify([verification, reset])).not.toMatch(/evil|prize/i);
+    });
+
+    it('lets the owner take over a pending account by password reset', async () => {
+      const { email, token } = await legacyPending('reset-pending');
+
+      await http()
+        .post('/api/auth/forgot-password')
+        .send({ email })
+        .expect(202);
+      const reset = await vi.waitFor(() => {
+        const message = sentResets.filter((m) => m.to === email).at(-1);
+        if (!message) throw new Error('No reset email');
+        return tokenIn(message.resetUrl);
+      });
+      await http()
+        .post('/api/auth/reset-password')
+        .send({ token: reset, password: OWNER_PASSWORD })
+        .expect(200);
+
+      // The verification link died with the reset.
+      await verifyEmail(token, ATTACKER_PASSWORD).expect(400);
+      await login(email, ATTACKER_PASSWORD).expect(401);
+      await login(email, OWNER_PASSWORD).expect(200);
     });
   });
 

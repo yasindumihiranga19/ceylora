@@ -53,6 +53,8 @@ vi.mock('argon2', async (original) => ({
 
 class FakeMailer extends Mailer {
   delivers = true;
+  sendRegistrationNotice = () => Promise.resolve();
+  sendAdminSignInLink = () => Promise.resolve();
   error?: Error;
   invitations: AdminInvitationMessage[] = [];
   sendEmailVerification = () => Promise.resolve();
@@ -674,6 +676,10 @@ describe('Admin invitations and accounts', () => {
       expect((activation.body as Row).recoveryCodes).toHaveLength(10);
       expect(cookieOf(activation)).toMatch(
         /ceylora_refresh=.*HttpOnly.*Secure/,
+      );
+      // MFA is done, so the browser is remembered as well.
+      expect(String(activation.headers['set-cookie'])).toMatch(
+        /ceylora_device=\d+\.[\w-]{43};.*HttpOnly.*Secure/,
       );
       expect(user).toMatchObject({ isActive: true, isEmailVerified: true });
       expect(prisma.rows.adminMfa[0]).toMatchObject({

@@ -113,7 +113,18 @@ describe('MFA key rotation (e2e)', () => {
     // Other records could not be read with this test's keys.
     expect(await rotation.inspect()).toMatchObject({ byVersion: {} });
   });
-  afterEach(cleanUp);
+  // The clock stands still in the middle of a 30-second TOTP step, so a code
+  // cannot change or leave the accepted window while a test runs.
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['Date'],
+      now: Math.floor(Date.now() / 30_000) * 30_000 + 15_000,
+    });
+  });
+  afterEach(async () => {
+    await cleanUp();
+    vi.useRealTimers();
+  });
   afterAll(async () => {
     await app.close();
     vi.unstubAllEnvs();
@@ -151,14 +162,18 @@ describe('MFA key rotation (e2e)', () => {
 
     // Step 4: the old key is removed.
     await start(2, undefined, `2:${KEY_2}`);
+    const code = codeForKey(nimal.key);
     await post('mfa/verify', {
       challengeToken: await challenge(nimal.email),
-      code: codeForKey(nimal.key),
+      code,
     }).expect(200);
-    // Replay protection and recovery codes survive too.
+    // Replay protection and recovery codes survive too. The same code is sent
+    // again, not recalculated, and one step later: still inside the window, so
+    // only replay protection can refuse it.
+    vi.setSystemTime(Date.now() + 30_000);
     await post('mfa/verify', {
       challengeToken: await challenge(nimal.email),
-      code: codeForKey(nimal.key),
+      code,
     }).expect(401);
     await post('mfa/recover', {
       challengeToken: await challenge(nimal.email),

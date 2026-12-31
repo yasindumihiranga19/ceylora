@@ -9,7 +9,7 @@ export const REFRESH_COOKIE_NAME = 'ceylora_refresh';
  * requests, which blocks CSRF against refresh and logout. Host-only (no
  * Domain), and scoped to the auth routes so no other request carries it.
  */
-const baseOptions: CookieOptions = {
+export const authCookieOptions: CookieOptions = {
   httpOnly: true,
   secure: true,
   sameSite: 'strict',
@@ -23,13 +23,13 @@ export function setRefreshCookie(
   expiresAt: Date,
 ): void {
   res.cookie(REFRESH_COOKIE_NAME, token, {
-    ...baseOptions,
+    ...authCookieOptions,
     expires: expiresAt,
   });
 }
 
 export function clearRefreshCookie(res: Response): void {
-  res.clearCookie(REFRESH_COOKIE_NAME, baseOptions);
+  res.clearCookie(REFRESH_COOKIE_NAME, authCookieOptions);
 }
 
 export function readRefreshCookie(req: Request): string | undefined {

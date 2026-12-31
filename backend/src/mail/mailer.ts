@@ -4,9 +4,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Env } from '../config/env.schema.js';
 
+/**
+ * No name: anyone can register any address, so a name given then is a
+ * stranger's text in someone else's inbox. The same holds for password resets.
+ * A provider must send the text below, or say the same without adding input.
+ */
 export interface EmailVerificationMessage {
   to: string;
-  firstName: string;
+  /** Contains the verification token: never log it outside development. */
   verificationUrl: string;
 }
 
@@ -17,9 +22,15 @@ export interface AdminInvitationMessage {
   expiresAt: Date;
 }
 
+export interface AdminSignInLinkMessage {
+  to: string;
+  /** Contains the link's token: never log it. */
+  linkUrl: string;
+  expiresAt: Date;
+}
+
 export interface PasswordResetMessage {
   to: string;
-  firstName: string;
   /** Contains the reset token: never log it. */
   resetUrl: string;
   expiresAt: Date;
@@ -29,6 +40,11 @@ export interface PasswordResetMessage {
 export interface PasswordChangedMessage {
   to: string;
   changedAt: Date;
+}
+
+/** To an existing account. Deliberately no link, token or name. */
+export interface RegistrationNoticeMessage {
+  to: string;
 }
 
 /**
@@ -46,9 +62,15 @@ export abstract class Mailer {
 
   abstract sendAdminInvitation(message: AdminInvitationMessage): Promise<void>;
 
+  abstract sendAdminSignInLink(message: AdminSignInLinkMessage): Promise<void>;
+
   abstract sendPasswordReset(message: PasswordResetMessage): Promise<void>;
 
   abstract sendPasswordChanged(message: PasswordChangedMessage): Promise<void>;
+
+  abstract sendRegistrationNotice(
+    message: RegistrationNoticeMessage,
+  ): Promise<void>;
 }
 
 /** Where development emails are written, relative to the working directory. Git-ignored. */
@@ -75,7 +97,7 @@ export class LoggingMailer extends Mailer {
   sendEmailVerification(message: EmailVerificationMessage): Promise<void> {
     this.logger.log(
       this.includeLinks
-        ? `Email verification for ${message.to}: ${message.verificationUrl}`
+        ? `Email verification for ${message.to}:\n${emailVerificationText(message)}`
         : `Email verification for ${message.to} (link not logged)`,
     );
     return Promise.resolve();
@@ -89,6 +111,10 @@ export class LoggingMailer extends Mailer {
     );
   }
 
+  sendAdminSignInLink(message: AdminSignInLinkMessage): Promise<void> {
+    return this.save('Admin link', message.to, adminSignInLinkText(message));
+  }
+
   sendPasswordReset(message: PasswordResetMessage): Promise<void> {
     return this.save('Password reset', message.to, passwordResetText(message));
   }
@@ -98,6 +124,14 @@ export class LoggingMailer extends Mailer {
       'Password notice',
       message.to,
       passwordChangedText(message),
+    );
+  }
+
+  sendRegistrationNotice(message: RegistrationNoticeMessage): Promise<void> {
+    return this.save(
+      'Registration notice',
+      message.to,
+      registrationNoticeText(message),
     );
   }
 
@@ -114,6 +148,22 @@ export class LoggingMailer extends Mailer {
   }
 }
 
+/** Plain text, like every email here: nothing in it is read as HTML. */
+const emailVerificationText = (message: EmailVerificationMessage): string =>
+  [
+    `To: ${message.to}`,
+    'Subject: Verify your CEYLORA email address',
+    '',
+    'Hello,',
+    'Open this link to verify your email address and choose your password:',
+    '',
+    message.verificationUrl,
+    '',
+    'The link works once and expires after 24 hours.',
+    'If you did not register, you can ignore this email.',
+    '',
+  ].join('\n');
+
 const adminInvitationText = (message: AdminInvitationMessage): string =>
   [
     `To: ${message.to}`,
@@ -129,12 +179,29 @@ const adminInvitationText = (message: AdminInvitationMessage): string =>
     '',
   ].join('\n');
 
+const adminSignInLinkText = (message: AdminSignInLinkMessage): string =>
+  [
+    `To: ${message.to}`,
+    'Subject: Continue signing in to CEYLORA admin',
+    '',
+    'Hello,',
+    'Open this link in the browser where you want to sign in:',
+    '',
+    message.linkUrl,
+    '',
+    'It does not sign you in: you still need your password and authenticator.',
+    `The link works once and expires at ${message.expiresAt.toISOString()}.`,
+    'If you did not ask for this, do not open it. Someone may be trying to',
+    'sign in as you, but this email alone does not give them access.',
+    '',
+  ].join('\n');
+
 const passwordResetText = (message: PasswordResetMessage): string =>
   [
     `To: ${message.to}`,
     'Subject: Reset your CEYLORA password',
     '',
-    `Hello ${message.firstName},`,
+    'Hello,',
     'Open this link to choose a new password:',
     '',
     message.resetUrl,
@@ -152,6 +219,18 @@ const passwordChangedText = (message: PasswordChangedMessage): string =>
     `Your CEYLORA password was changed at ${message.changedAt.toISOString()}.`,
     'If you made this change, you can ignore this email.',
     'If you did not, use "Forgot password" on the sign-in page at once.',
+    '',
+  ].join('\n');
+
+const registrationNoticeText = (message: RegistrationNoticeMessage): string =>
+  [
+    `To: ${message.to}`,
+    'Subject: Your CEYLORA account',
+    '',
+    'Someone tried to create a CEYLORA account with this email address,',
+    'which already has one. Nothing about your account has changed.',
+    'If it was you, sign in, or use "Forgot password" on the sign-in page.',
+    'If it was not you, you can ignore this email.',
     '',
   ].join('\n');
 

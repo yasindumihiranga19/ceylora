@@ -1,9 +1,15 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { RequestOrigin } from '../audit/audit-events.js';
+import { AuditService } from '../audit/audit.service.js';
 import type { Env } from '../config/env.schema.js';
 import { AuthProvider, type Prisma } from '../generated/prisma/client.js';
 import { Mailer } from '../mail/mailer.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { canResetPassword } from './customer-eligibility.js';
+import type { VerifyEmailDto } from './dto/verify-email.dto.js';
+import { lockUser } from './lock-user.js';
+import { hashPassword } from './password.js';
 import {
   buildTokenUrl,
   generateSecureToken,
@@ -12,12 +18,16 @@ import {
 
 export const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const RESEND_COOLDOWN_MS = 60 * 1000;
+/**
+ * Per account, within a token's lifetime. So whenever this stops new emails,
+ * every link counted still works: nobody can lock the owner out by asking.
+ */
+export const MAX_VERIFICATION_LINKS = 5;
 export const INVALID_VERIFICATION_LINK = 'Invalid or expired verification link';
 
 export interface VerificationRecipient {
   id: string;
   email: string;
-  firstName: string;
 }
 
 @Injectable()
@@ -28,6 +38,7 @@ export class EmailVerificationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mailer: Mailer,
+    private readonly audit: AuditService,
     config: ConfigService<Env, true>,
   ) {
     this.verificationPageUrl = config.get('EMAIL_VERIFICATION_URL', {
@@ -37,19 +48,15 @@ export class EmailVerificationService {
 
   /**
    * Issues a new token for the user inside the caller's transaction and
-   * returns the raw value, which is never stored. Any earlier unused token is
-   * invalidated, so at most one link works at a time.
+   * returns the raw value, which is never stored. Earlier links keep working,
+   * so asking for more cannot break the one in the owner's inbox. Using any of
+   * them spends them all.
    */
   async issueToken(
     tx: Prisma.TransactionClient,
     userId: string,
     now = new Date(),
   ): Promise<string> {
-    await tx.emailVerificationToken.updateMany({
-      where: { userId, usedAt: null },
-      data: { usedAt: now },
-    });
-
     const token = generateSecureToken();
     await tx.emailVerificationToken.create({
       data: {
@@ -73,7 +80,6 @@ export class EmailVerificationService {
     try {
       await this.mailer.sendEmailVerification({
         to: recipient.email,
-        firstName: recipient.firstName,
         verificationUrl: buildTokenUrl(this.verificationPageUrl, token),
       });
     } catch (error) {
@@ -84,58 +90,102 @@ export class EmailVerificationService {
           error instanceof Error ? error.name : 'unknown error'
         }`,
       );
+      await this.expireUnsentToken(recipient.id, token);
+    }
+  }
+
+  /** Nobody received this link, so it must not count towards the limit. */
+  private async expireUnsentToken(
+    userId: string,
+    token: string,
+  ): Promise<void> {
+    try {
+      await this.prisma.emailVerificationToken.updateMany({
+        where: { tokenHash: hashSecureToken(token) },
+        data: { expiresAt: new Date() },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to expire an unsent verification link for user ${userId}: ${
+          error instanceof Error ? error.name : 'unknown error'
+        }`,
+      );
     }
   }
 
   /**
-   * Consumes a token and marks its user's email verified, atomically.
-   * Unknown, expired, used and inactive-user tokens all fail the same way.
+   * Consumes a token, sets the password its holder chose and marks the email
+   * verified, atomically. Only an active, unverified customer can be changed
+   * this way. Unknown, expired, used and ineligible tokens all fail alike.
+   * Returns the verified address.
    */
-  async verify(rawToken: string): Promise<void> {
-    const tokenHash = hashSecureToken(rawToken);
-    const now = new Date();
+  async verify(
+    { token: rawToken, password }: VerifyEmailDto,
+    origin: RequestOrigin,
+    now = new Date(),
+  ): Promise<string> {
+    const usable = {
+      tokenHash: hashSecureToken(rawToken),
+      usedAt: null,
+      expiresAt: { gt: now },
+      // Never a verified account or an admin: this sets a password.
+      user: { ...canResetPassword, isEmailVerified: false },
+    } satisfies Prisma.EmailVerificationTokenWhereInput;
 
-    const verified = await this.prisma.$transaction(async (tx) => {
-      const token = await tx.emailVerificationToken.findUnique({
-        where: { tokenHash },
-        select: {
-          id: true,
-          userId: true,
-          user: { select: { isActive: true } },
-        },
-      });
-      if (!token || !token.user.isActive) return false;
+    // Checked first, so a made-up token does not cost a password hash.
+    const token = await this.prisma.emailVerificationToken.findFirst({
+      where: usable,
+      select: { userId: true, user: { select: { email: true } } },
+    });
+    if (!token) throw new BadRequestException(INVALID_VERIFICATION_LINK);
+    const { userId } = token;
+    const passwordHash = await hashPassword(password);
 
-      // Single use: only one request can flip used_at from NULL, and only
-      // before expiry. A concurrent request waits on the row lock, then
-      // re-checks the condition and updates nothing.
+    await this.prisma.$transaction(async (tx) => {
+      await lockUser(tx, userId);
+      // Single use: checked again under the lock, so only one request wins.
       const { count } = await tx.emailVerificationToken.updateMany({
-        where: { id: token.id, usedAt: null, expiresAt: { gt: now } },
+        where: usable,
         data: { usedAt: now },
       });
-      if (count !== 1) return false;
+      if (count !== 1) {
+        throw new BadRequestException(INVALID_VERIFICATION_LINK);
+      }
 
+      // Replaces whatever was there: nothing set before now can sign in.
+      const replaced = await tx.authAccount.updateMany({
+        where: { userId, provider: AuthProvider.EMAIL },
+        data: { passwordHash },
+      });
+      if (replaced.count !== 1) {
+        throw new Error(`User ${userId} has no password`);
+      }
       await tx.user.update({
-        where: { id: token.userId },
+        where: { id: userId },
         data: { isEmailVerified: true },
       });
       // Any other outstanding link for this user is now pointless.
       await tx.emailVerificationToken.updateMany({
-        where: { userId: token.userId, usedAt: null },
+        where: { userId, usedAt: null },
         data: { usedAt: now },
       });
-      return true;
+      await this.audit.record(tx, {
+        action: 'CUSTOMER_EMAIL_VERIFIED',
+        actorUserId: null,
+        targetId: userId,
+        origin,
+        metadata: {},
+      });
     });
-
-    if (!verified) {
-      throw new BadRequestException(INVALID_VERIFICATION_LINK);
-    }
+    return token.user.email;
   }
 
   /**
    * Sends a fresh link if the email belongs to an active, unverified EMAIL
-   * account and no link was issued in the last minute. Otherwise does nothing.
-   * Callers must respond identically either way, so existence is not revealed.
+   * account, no link was issued in the last minute and the limit is not
+   * reached. Otherwise does nothing.
+   * Resolves after the same single lookup either way: neither the answer nor
+   * its timing shows whether the account exists.
    */
   async resend(email: string): Promise<void> {
     const user = await this.prisma.user.findUnique({
@@ -143,7 +193,6 @@ export class EmailVerificationService {
       select: {
         id: true,
         email: true,
-        firstName: true,
         isActive: true,
         isEmailVerified: true,
         accounts: {
@@ -160,27 +209,49 @@ export class EmailVerificationService {
     ) {
       return;
     }
+    void this.sendNewLink(user);
+  }
 
-    const now = new Date();
-    const token = await this.prisma.$transaction(async (tx) => {
-      // Locks the user row so concurrent resends are serialized and the
-      // cooldown check below cannot be raced.
-      await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
+  /** Runs after the response, so it must never reject. */
+  private async sendNewLink(user: VerificationRecipient): Promise<void> {
+    try {
+      const now = new Date();
+      const token = await this.prisma.$transaction(async (tx) => {
+        // Locks the user row so concurrent resends are serialized and the
+        // cooldown check below cannot be raced.
+        await lockUser(tx, user.id);
 
-      const recent = await tx.emailVerificationToken.findFirst({
-        where: {
-          userId: user.id,
-          createdAt: { gt: new Date(now.getTime() - RESEND_COOLDOWN_MS) },
-        },
-        select: { id: true },
+        const recent = await tx.emailVerificationToken.findMany({
+          where: {
+            userId: user.id,
+            createdAt: {
+              gt: new Date(now.getTime() - EMAIL_VERIFICATION_TTL_MS),
+            },
+          },
+          select: { createdAt: true, expiresAt: true },
+          orderBy: { createdAt: 'desc' },
+        });
+        const unexpired = recent.filter(({ expiresAt }) => expiresAt > now);
+        // The cooldown counts failed emails too, to spare a struggling provider.
+        const latest = recent[0]?.createdAt.getTime() ?? 0;
+        if (
+          unexpired.length >= MAX_VERIFICATION_LINKS ||
+          now.getTime() - latest < RESEND_COOLDOWN_MS
+        ) {
+          return null;
+        }
+
+        return this.issueToken(tx, user.id, now);
       });
-      if (recent) return null;
 
-      return this.issueToken(tx, user.id, now);
-    });
-
-    if (token) {
-      await this.sendVerificationEmail(user, token);
+      if (token) {
+        await this.sendVerificationEmail(user, token);
+      }
+    } catch (error) {
+      const { name, code } = (error ?? {}) as { name?: string; code?: string };
+      this.logger.error(
+        `Failed to issue a verification link for user ${user.id}: ${name ?? 'unknown error'}, code ${code ?? 'none'}`,
+      );
     }
   }
 }

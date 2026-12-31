@@ -73,6 +73,22 @@ export const AUDIT_EVENTS = {
     result: 'SUCCESS',
     metadata: none,
   },
+  /**
+   * An admin asked for an email that lets a new browser sign in. Anyone can ask
+   * and nobody is signed in, so neither event has an actor. The id is part of
+   * the link, but worthless without its signature.
+   */
+  ADMIN_SIGN_IN_LINK_REQUESTED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: z.strictObject({ linkId: z.uuid() }),
+  },
+  /** SignInLinkService relies on this record to refuse the link afterwards. */
+  ADMIN_SIGN_IN_LINK_USED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: z.strictObject({ linkId: z.uuid() }),
+  },
   ADMIN_ACCOUNT_ACTIVATED: {
     target: 'USER',
     result: 'SUCCESS',
@@ -127,6 +143,18 @@ export const AUDIT_EVENTS = {
   CUSTOMER_PASSWORD_CHANGE_DENIED: {
     target: 'USER',
     result: 'DENIED',
+    metadata: none,
+  },
+  /** With an emailed link, which also sets the password: no actor. */
+  CUSTOMER_EMAIL_VERIFIED: {
+    target: 'USER',
+    result: 'SUCCESS',
+    metadata: none,
+  },
+  /** Someone registered an existing address. Anyone can, so there is no actor. */
+  CUSTOMER_REGISTRATION_NOTICE_REQUESTED: {
+    target: 'USER',
+    result: 'SUCCESS',
     metadata: none,
   },
   /** A link was issued. Anyone can ask for one, so there is no actor. */

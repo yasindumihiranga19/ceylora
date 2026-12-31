@@ -26,7 +26,6 @@ describe('Security hardening (e2e)', () => {
   const registration = (override: object = {}) => ({
     firstName: 'Test',
     email: newEmail(),
-    password: PASSWORD,
     ...override,
   });
   const createUser = async (role: RoleName) => {

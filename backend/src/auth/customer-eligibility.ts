@@ -1,4 +1,8 @@
-import { RoleName, type Prisma } from '../generated/prisma/client.js';
+import {
+  AuthProvider,
+  RoleName,
+  type Prisma,
+} from '../generated/prisma/client.js';
 
 /** The user fields needed to decide whether a customer may hold a session. */
 export const eligibilitySelect = {
@@ -11,6 +15,16 @@ export const eligibilitySelect = {
 /** Matches customers only, never admins. */
 export const isCustomer = {
   roles: { some: { role: { name: RoleName.CUSTOMER } } },
+} satisfies Prisma.UserWhereInput;
+
+/**
+ * Active customers with a password. Not admins, who also have MFA. Unverified
+ * customers may: whoever registered the address first may not own it.
+ */
+export const canResetPassword = {
+  isActive: true,
+  ...isCustomer,
+  accounts: { some: { provider: AuthProvider.EMAIL } },
 } satisfies Prisma.UserWhereInput;
 
 export type EligibilityCandidate = Prisma.UserGetPayload<{

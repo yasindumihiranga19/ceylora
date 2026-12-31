@@ -28,6 +28,7 @@ describe('envSchema', () => {
       DATABASE_URL,
       EMAIL_VERIFICATION_URL,
       ADMIN_INVITATION_URL: 'http://localhost:5173/admin/accept-invitation',
+      ADMIN_SIGN_IN_LINK_URL: 'http://localhost:5173/admin/sign-in-link',
       PASSWORD_RESET_URL: 'http://localhost:5173/reset-password',
       JWT_ACCESS_SECRET,
       MFA_ENCRYPTION_KEY,
@@ -87,6 +88,7 @@ describe('envSchema', () => {
       NODE_ENV: 'production',
       EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
       ADMIN_INVITATION_URL: 'https://ceylora.example/join',
+      ADMIN_SIGN_IN_LINK_URL: 'https://ceylora.example/link',
       PASSWORD_RESET_URL: 'https://ceylora.example/reset',
     };
     const failing = (CORS_ORIGINS: string) =>
@@ -201,6 +203,7 @@ describe('envSchema', () => {
         NODE_ENV: 'production',
         EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
         ADMIN_INVITATION_URL: 'https://ceylora.example/admin/join',
+        ADMIN_SIGN_IN_LINK_URL: 'https://ceylora.example/admin/link',
         PASSWORD_RESET_URL: 'https://ceylora.example/reset',
       });
 
@@ -227,9 +230,37 @@ describe('envSchema', () => {
             NODE_ENV: 'production',
             EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
             ADMIN_INVITATION_URL: value,
+            ADMIN_SIGN_IN_LINK_URL: 'https://ceylora.example/link',
             PASSWORD_RESET_URL: 'https://ceylora.example/reset',
           }),
         ).toEqual(['ADMIN_INVITATION_URL']);
+      },
+    );
+  });
+
+  describe('ADMIN_SIGN_IN_LINK_URL', () => {
+    it.each(['', 'not a url', 'https://ceylora.example/link#x'])(
+      'rejects %j',
+      (value) => {
+        expect(
+          failingFields({ ...required, ADMIN_SIGN_IN_LINK_URL: value }),
+        ).toContain('ADMIN_SIGN_IN_LINK_URL');
+      },
+    );
+
+    it.each([undefined, 'http://ceylora.example/link'])(
+      'must be set to an https URL in production: %j',
+      (value) => {
+        expect(
+          failingFields({
+            ...required,
+            NODE_ENV: 'production',
+            EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
+            ADMIN_INVITATION_URL: 'https://ceylora.example/join',
+            ADMIN_SIGN_IN_LINK_URL: value,
+            PASSWORD_RESET_URL: 'https://ceylora.example/reset',
+          }),
+        ).toEqual(['ADMIN_SIGN_IN_LINK_URL']);
       },
     );
   });
@@ -253,6 +284,7 @@ describe('envSchema', () => {
             NODE_ENV: 'production',
             EMAIL_VERIFICATION_URL: 'https://ceylora.example/verify-email',
             ADMIN_INVITATION_URL: 'https://ceylora.example/join',
+            ADMIN_SIGN_IN_LINK_URL: 'https://ceylora.example/link',
             PASSWORD_RESET_URL: value,
           }),
         ).toEqual(['PASSWORD_RESET_URL']);

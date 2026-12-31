@@ -57,8 +57,14 @@ if (!usable) {
 const verifications: EmailVerificationMessage[] = [];
 const invitations: AdminInvitationMessage[] = [];
 const resets: PasswordResetMessage[] = [];
+const notices: string[] = [];
 const mailer: Mailer = {
   delivers: true,
+  sendAdminSignInLink: () => Promise.resolve(),
+  sendRegistrationNotice: (message) => {
+    notices.push(message.to);
+    return Promise.resolve();
+  },
   sendEmailVerification: (message) => {
     verifications.push(message);
     return Promise.resolve();
@@ -258,14 +264,17 @@ describe.skipIf(!usable)('Runtime database role (e2e)', () => {
   it('supports everything a customer does', async () => {
     const email = newEmail();
     const credentials = { email, password: PASSWORD };
-    await post('auth/register', { firstName: 'Test', ...credentials }).expect(
-      201,
-    );
-    const first = verifications.at(-1)!;
+    const register = () =>
+      post('auth/register', { firstName: 'Test', email }).expect(202);
+    await register();
+    await vi.waitFor(() => expect(verifications.at(-1)?.to).toBe(email));
     await post('auth/verify-email', {
-      token: tokenIn(first.verificationUrl),
+      token: tokenIn(verifications.at(-1)!.verificationUrl),
+      password: PASSWORD,
     }).expect(200);
     await post('auth/resend-verification', { email }).expect(202);
+    await register();
+    await vi.waitFor(() => expect(notices).toContain(email));
 
     const cookieOf = (response: request.Response) =>
       response.headers['set-cookie'][0].split(';')[0];

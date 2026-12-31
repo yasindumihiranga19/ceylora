@@ -162,7 +162,18 @@ class InMemoryPrisma {
   readonly adminMfa = new Table('userId', undefined, { failedAttempts: 0 });
   readonly mfaRecoveryCode = new Table('id');
   readonly adminSession = new Table('sessionId');
-  readonly authAccount = new Table('id');
+  readonly authAccount = Object.assign(new Table('id'), {
+    /** For remembering a browser: the account behind a live session. */
+    findFirst: async ({ where }: { where: Where }): Promise<Row | null> => {
+      await Promise.resolve();
+      const { sessions } = where.user as { sessions?: { some: Where } };
+      const session = this.session.rows.find(
+        (row) => sessions && matches(row, sessions.some),
+      );
+      const user = this.user.rows.find((row) => row.id === session?.userId);
+      return user ? { ...(user.accounts as Row[])[0], user } : null;
+    },
+  });
   readonly auditLog = new Table('id');
 
   private get tables(): Table[] {

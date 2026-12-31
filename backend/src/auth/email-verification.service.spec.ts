@@ -1,26 +1,35 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
+import { AuditService } from '../audit/audit.service.js';
 import { Mailer } from '../mail/mailer.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { hashPassword } from './password.js';
 import {
   EMAIL_VERIFICATION_TTL_MS,
   EmailVerificationService,
   INVALID_VERIFICATION_LINK,
+  MAX_VERIFICATION_LINKS,
   RESEND_COOLDOWN_MS,
 } from './email-verification.service.js';
 import { hashSecureToken, SECURE_TOKEN_PATTERN } from './secure-token.js';
 
+// Argon2 itself is covered by the e2e tests.
+vi.mock('./password.js', () => ({
+  hashPassword: vi.fn(() => Promise.resolve('new-hash')),
+}));
+
 const NOW = new Date('2026-12-22T10:00:00.000Z');
 const USER_ID = '3f1c2b8e-6a4d-4f6e-9b1a-2c7d8e9f0a1b';
-const TOKEN_ID = '7d6c5b4a-3f2e-4d1c-9b8a-7f6e5d4c3b2a';
 const PAGE_URL = 'http://localhost:5173/verify-email';
 const RAW_TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
+
+const PASSWORD = 'Cinnamon#2026';
+const origin = { ipAddress: '203.0.113.7' };
 
 const recipient = {
   id: USER_ID,
   email: 'nimal@ceylora.example',
-  firstName: 'Nimal',
 };
 
 describe('EmailVerificationService', () => {
@@ -31,15 +40,16 @@ describe('EmailVerificationService', () => {
   const tx = {
     $queryRaw: vi.fn(),
     user: { update: vi.fn() },
+    authAccount: { updateMany: vi.fn() },
     emailVerificationToken: {
       create: vi.fn(),
-      findFirst: vi.fn(),
-      findUnique: vi.fn(),
+      findMany: vi.fn(),
       updateMany: vi.fn(),
     },
   };
   const prisma = {
     user: { findUnique: vi.fn() },
+    emailVerificationToken: { findFirst: vi.fn(), updateMany: vi.fn() },
     $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => {
       const result = await callback(tx);
       events.push('commit');
@@ -47,6 +57,7 @@ describe('EmailVerificationService', () => {
     }),
   };
   const mailer = { sendEmailVerification: vi.fn() };
+  const audit = { record: vi.fn() };
   const config = { get: vi.fn(() => PAGE_URL) };
 
   beforeEach(async () => {
@@ -67,6 +78,7 @@ describe('EmailVerificationService', () => {
         EmailVerificationService,
         { provide: PrismaService, useValue: prisma },
         { provide: Mailer, useValue: mailer },
+        { provide: AuditService, useValue: audit },
         { provide: ConfigService, useValue: config },
       ],
     }).compile();
@@ -82,18 +94,10 @@ describe('EmailVerificationService', () => {
     const issue = () =>
       service.issueToken(tx as never, USER_ID, new Date(NOW.getTime()));
 
-    it('invalidates earlier unused tokens before creating a new one', async () => {
+    it('leaves earlier links working', async () => {
       await issue();
 
-      expect(tx.emailVerificationToken.updateMany).toHaveBeenCalledWith({
-        where: { userId: USER_ID, usedAt: null },
-        data: { usedAt: NOW },
-      });
-      expect(
-        tx.emailVerificationToken.updateMany.mock.invocationCallOrder[0],
-      ).toBeLessThan(
-        tx.emailVerificationToken.create.mock.invocationCallOrder[0],
-      );
+      expect(tx.emailVerificationToken.updateMany).not.toHaveBeenCalled();
     });
 
     it('stores only the SHA-256 hash, with a 24 hour expiry', async () => {
@@ -128,7 +132,6 @@ describe('EmailVerificationService', () => {
 
       expect(mailer.sendEmailVerification).toHaveBeenCalledWith({
         to: 'nimal@ceylora.example',
-        firstName: 'Nimal',
         verificationUrl: `${PAGE_URL}#token=${RAW_TOKEN}`,
       });
     });
@@ -137,6 +140,7 @@ describe('EmailVerificationService', () => {
       const withQuery = new EmailVerificationService(
         prisma as never,
         mailer as never,
+        audit as never,
         { get: () => 'https://ceylora.example/verify?lang=si' } as never,
       );
 
@@ -166,47 +170,87 @@ describe('EmailVerificationService', () => {
       expect(logged).not.toContain(PAGE_URL);
       logError.mockRestore();
     });
+
+    it('expires a link whose email failed, so it does not count', async () => {
+      const logError = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      mailer.sendEmailVerification.mockRejectedValue(new Error('smtp down'));
+
+      await service.sendVerificationEmail(recipient, RAW_TOKEN);
+
+      expect(prisma.emailVerificationToken.updateMany).toHaveBeenCalledWith({
+        where: { tokenHash: hashSecureToken(RAW_TOKEN) },
+        data: { expiresAt: NOW },
+      });
+      logError.mockRestore();
+    });
+
+    it('does not throw if that link cannot be expired either', async () => {
+      const logError = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      mailer.sendEmailVerification.mockRejectedValue(new Error('smtp down'));
+      prisma.emailVerificationToken.updateMany.mockRejectedValueOnce(
+        new Error('db down'),
+      );
+
+      await expect(
+        service.sendVerificationEmail(recipient, RAW_TOKEN),
+      ).resolves.toBeUndefined();
+      expect(JSON.stringify(logError.mock.calls)).not.toContain(RAW_TOKEN);
+      logError.mockRestore();
+    });
   });
 
   describe('verify', () => {
-    const storedToken = {
-      id: TOKEN_ID,
-      userId: USER_ID,
-      user: { isActive: true },
+    const verify = () =>
+      service.verify({ token: RAW_TOKEN, password: PASSWORD }, origin);
+    const usable = {
+      tokenHash: hashSecureToken(RAW_TOKEN),
+      usedAt: null,
+      expiresAt: { gt: NOW },
+      user: {
+        isActive: true,
+        isEmailVerified: false,
+        roles: { some: { role: { name: 'CUSTOMER' } } },
+        accounts: { some: { provider: 'EMAIL' } },
+      },
     };
 
     beforeEach(() => {
-      tx.emailVerificationToken.findUnique.mockResolvedValue(storedToken);
-    });
-
-    it('looks the token up by its hash, never by the raw value', async () => {
-      await service.verify(RAW_TOKEN);
-
-      expect(tx.emailVerificationToken.findUnique).toHaveBeenCalledWith({
-        where: { tokenHash: hashSecureToken(RAW_TOKEN) },
-        select: {
-          id: true,
-          userId: true,
-          user: { select: { isActive: true } },
-        },
+      prisma.emailVerificationToken.findFirst.mockResolvedValue({
+        userId: USER_ID,
+        user: { email: recipient.email },
       });
-      expect(
-        JSON.stringify(tx.emailVerificationToken.findUnique.mock.calls),
-      ).not.toContain(RAW_TOKEN);
+      tx.authAccount.updateMany.mockResolvedValue({ count: 1 });
     });
 
-    it('consumes the token with one conditional update (unused and unexpired)', async () => {
-      await service.verify(RAW_TOKEN);
+    it('only accepts an unused, unexpired link of an unverified active customer', async () => {
+      await verify();
 
+      expect(prisma.emailVerificationToken.findFirst).toHaveBeenCalledWith({
+        where: usable,
+        select: { userId: true, user: { select: { email: true } } },
+      });
+      // Checked again, under the lock, by the update that spends it.
       expect(tx.emailVerificationToken.updateMany).toHaveBeenNthCalledWith(1, {
-        where: { id: TOKEN_ID, usedAt: null, expiresAt: { gt: NOW } },
+        where: usable,
         data: { usedAt: NOW },
       });
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.emailVerificationToken.updateMany.mock.invocationCallOrder[0],
+      );
     });
 
-    it('marks the email verified and invalidates the other open tokens', async () => {
-      await service.verify(RAW_TOKEN);
+    it('sets the chosen password, verifies and records it in one transaction', async () => {
+      await expect(verify()).resolves.toBe(recipient.email);
 
+      expect(hashPassword).toHaveBeenCalledWith(PASSWORD);
+      expect(tx.authAccount.updateMany).toHaveBeenCalledWith({
+        where: { userId: USER_ID, provider: 'EMAIL' },
+        data: { passwordHash: 'new-hash' },
+      });
       expect(tx.user.update).toHaveBeenCalledWith({
         where: { id: USER_ID },
         data: { isEmailVerified: true },
@@ -215,66 +259,40 @@ describe('EmailVerificationService', () => {
         where: { userId: USER_ID, usedAt: null },
         data: { usedAt: NOW },
       });
-    });
-
-    it('does all of it in a single transaction', async () => {
-      await service.verify(RAW_TOKEN);
-
+      expect(audit.record).toHaveBeenCalledWith(tx, {
+        action: 'CUSTOMER_EMAIL_VERIFIED',
+        actorUserId: null,
+        targetId: USER_ID,
+        origin,
+        metadata: {},
+      });
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
-    it('rejects an unknown token without writing anything', async () => {
-      tx.emailVerificationToken.findUnique.mockResolvedValue(null);
+    it('rejects an unusable token without hashing or writing anything', async () => {
+      prisma.emailVerificationToken.findFirst.mockResolvedValue(null);
 
-      await expect(service.verify(RAW_TOKEN)).rejects.toThrow(
+      await expect(verify()).rejects.toThrow(
         new BadRequestException(INVALID_VERIFICATION_LINK),
       );
-      expect(tx.emailVerificationToken.updateMany).not.toHaveBeenCalled();
-      expect(tx.user.update).not.toHaveBeenCalled();
+      expect(hashPassword).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it('rejects a token belonging to an inactive user without writing anything', async () => {
-      tx.emailVerificationToken.findUnique.mockResolvedValue({
-        ...storedToken,
-        user: { isActive: false },
-      });
-
-      await expect(service.verify(RAW_TOKEN)).rejects.toThrow(
-        INVALID_VERIFICATION_LINK,
-      );
-      expect(tx.emailVerificationToken.updateMany).not.toHaveBeenCalled();
-      expect(tx.user.update).not.toHaveBeenCalled();
-    });
-
-    it('rejects a used, expired or concurrently consumed token', async () => {
-      // The conditional update matched no row.
+    it('changes nothing if another request spent the token first', async () => {
       tx.emailVerificationToken.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.verify(RAW_TOKEN)).rejects.toThrow(
-        new BadRequestException(INVALID_VERIFICATION_LINK),
-      );
+      await expect(verify()).rejects.toThrow(INVALID_VERIFICATION_LINK);
+      expect(tx.authAccount.updateMany).not.toHaveBeenCalled();
       expect(tx.user.update).not.toHaveBeenCalled();
-      expect(tx.emailVerificationToken.updateMany).toHaveBeenCalledTimes(1);
-    });
-
-    it('lets only the first of two uses succeed', async () => {
-      tx.emailVerificationToken.updateMany
-        .mockResolvedValueOnce({ count: 1 }) // first use: consume
-        .mockResolvedValueOnce({ count: 0 }) // first use: other tokens
-        .mockResolvedValueOnce({ count: 0 }); // second use: already used
-
-      await expect(service.verify(RAW_TOKEN)).resolves.toBeUndefined();
-      await expect(service.verify(RAW_TOKEN)).rejects.toThrow(
-        INVALID_VERIFICATION_LINK,
-      );
-      expect(tx.user.update).toHaveBeenCalledTimes(1);
+      expect(audit.record).not.toHaveBeenCalled();
     });
 
     it('propagates database failures so the transaction rolls back', async () => {
       const failure = new Error('connection lost');
       tx.user.update.mockRejectedValue(failure);
 
-      await expect(service.verify(RAW_TOKEN)).rejects.toBe(failure);
+      await expect(verify()).rejects.toBe(failure);
     });
   });
 
@@ -286,20 +304,31 @@ describe('EmailVerificationService', () => {
       accounts: [{ id: 'account-id' }],
     };
 
+    /** Resends, then lets the work that follows the response finish. */
+    const resend = async () => {
+      await service.resend('nimal@ceylora.example');
+      await new Promise(setImmediate);
+    };
+
     beforeEach(() => {
       prisma.user.findUnique.mockResolvedValue(eligibleUser);
-      tx.emailVerificationToken.findFirst.mockResolvedValue(null);
+      tx.emailVerificationToken.findMany.mockResolvedValue([]);
+    });
+
+    /** A link issued some time ago. */
+    const issued = (agoMs: number, expired = false) => ({
+      createdAt: new Date(NOW.getTime() - agoMs),
+      expiresAt: new Date(NOW.getTime() + (expired ? -1 : 60_000)),
     });
 
     it('looks the user up by the normalized email with only needed fields', async () => {
-      await service.resend('nimal@ceylora.example');
+      await resend();
 
       expect(prisma.user.findUnique).toHaveBeenCalledWith({
         where: { email: 'nimal@ceylora.example' },
         select: {
           id: true,
           email: true,
-          firstName: true,
           isActive: true,
           isEmailVerified: true,
           accounts: { where: { provider: 'EMAIL' }, select: { id: true } },
@@ -315,19 +344,17 @@ describe('EmailVerificationService', () => {
     ])('does nothing for %s', async (_case, user) => {
       prisma.user.findUnique.mockResolvedValue(user);
 
-      await expect(
-        service.resend('nimal@ceylora.example'),
-      ).resolves.toBeUndefined();
+      await expect(resend()).resolves.toBeUndefined();
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(mailer.sendEmailVerification).not.toHaveBeenCalled();
     });
 
     it('locks the user row before checking the cooldown', async () => {
-      await service.resend('nimal@ceylora.example');
+      await resend();
 
       expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
       expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.emailVerificationToken.findFirst.mock.invocationCallOrder[0],
+        tx.emailVerificationToken.findMany.mock.invocationCallOrder[0],
       );
       const [sql, userId] = tx.$queryRaw.mock.calls[0] as [
         TemplateStringsArray,
@@ -337,21 +364,23 @@ describe('EmailVerificationService', () => {
       expect(userId).toBe(USER_ID);
     });
 
-    it('checks for a token issued in the last 60 seconds', async () => {
-      await service.resend('nimal@ceylora.example');
+    it("counts the links issued within a link's lifetime", async () => {
+      await resend();
 
-      expect(RESEND_COOLDOWN_MS).toBe(60 * 1000);
-      expect(tx.emailVerificationToken.findFirst).toHaveBeenCalledWith({
+      expect(tx.emailVerificationToken.findMany).toHaveBeenCalledWith({
         where: {
           userId: USER_ID,
-          createdAt: { gt: new Date(NOW.getTime() - RESEND_COOLDOWN_MS) },
+          createdAt: {
+            gt: new Date(NOW.getTime() - EMAIL_VERIFICATION_TTL_MS),
+          },
         },
-        select: { id: true },
+        select: { createdAt: true, expiresAt: true },
+        orderBy: { createdAt: 'desc' },
       });
     });
 
     it('issues a new token and emails it after the transaction commits', async () => {
-      await service.resend('nimal@ceylora.example');
+      await resend();
 
       const { tokenHash } = tx.emailVerificationToken.create.mock.calls[0][0]
         .data as { tokenHash: string };
@@ -363,22 +392,57 @@ describe('EmailVerificationService', () => {
       expect(events).toEqual(['commit', 'send']);
     });
 
-    it('sends nothing during the cooldown', async () => {
-      tx.emailVerificationToken.findFirst.mockResolvedValue({ id: TOKEN_ID });
+    it.each([
+      ['during the cooldown', [issued(RESEND_COOLDOWN_MS - 1)]],
+      [
+        'during the cooldown of a failed email',
+        [issued(RESEND_COOLDOWN_MS - 1, true)],
+      ],
+      [
+        'once the limit is reached',
+        Array.from({ length: MAX_VERIFICATION_LINKS }, () => issued(120_000)),
+      ],
+    ])('sends nothing %s', async (_case, links) => {
+      tx.emailVerificationToken.findMany.mockResolvedValue(links);
 
-      await service.resend('nimal@ceylora.example');
+      await resend();
 
       expect(tx.emailVerificationToken.create).not.toHaveBeenCalled();
       expect(mailer.sendEmailVerification).not.toHaveBeenCalled();
     });
 
-    it('sends nothing if the transaction fails', async () => {
-      tx.emailVerificationToken.create.mockRejectedValue(new Error('db down'));
-
-      await expect(service.resend('nimal@ceylora.example')).rejects.toThrow(
-        'db down',
+    it('does not count failed emails towards the limit', async () => {
+      tx.emailVerificationToken.findMany.mockResolvedValue(
+        Array.from({ length: MAX_VERIFICATION_LINKS }, (_, i) =>
+          issued(120_000, i === 0),
+        ),
       );
+
+      await resend();
+
+      expect(mailer.sendEmailVerification).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers before the link is stored or sent', async () => {
+      tx.$queryRaw.mockReturnValueOnce(new Promise(() => undefined));
+
+      await expect(resend()).resolves.toBeUndefined();
       expect(mailer.sendEmailVerification).not.toHaveBeenCalled();
+    });
+
+    it('logs a failed transaction without its message, and sends nothing', async () => {
+      const logError = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      tx.emailVerificationToken.create.mockRejectedValue(
+        new Error('nimal@ceylora.example'),
+      );
+
+      await expect(resend()).resolves.toBeUndefined();
+      expect(mailer.sendEmailVerification).not.toHaveBeenCalled();
+      expect(String(logError.mock.calls[0][0])).toContain(USER_ID);
+      expect(String(logError.mock.calls[0][0])).not.toContain('@');
+      logError.mockRestore();
     });
 
     it('does not throw when the mailer fails', async () => {
@@ -387,9 +451,7 @@ describe('EmailVerificationService', () => {
         .mockImplementation(() => undefined);
       mailer.sendEmailVerification.mockRejectedValue(new Error('smtp down'));
 
-      await expect(
-        service.resend('nimal@ceylora.example'),
-      ).resolves.toBeUndefined();
+      await expect(resend()).resolves.toBeUndefined();
       logError.mockRestore();
     });
   });
